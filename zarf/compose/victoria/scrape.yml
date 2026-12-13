@@ -1,0 +1,27 @@
+# Tell VictoriaMetrics which services and database probe endpoints to scrape every five seconds.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+scrape_configs:
+  - job_name: shortener
+    static_configs:
+      - targets: ['url-shortener-alpha:8080']
+        labels: {project_id: alpha, service: shortener}
+      - targets: ['url-shortener-beta:8080']
+        labels: {project_id: beta, service: shortener}
+  - job_name: postgres
+    honor_timestamps: true
+    static_configs:
+      - targets: ['vector:9598']
+        labels: {project_id: alpha, service: postgres}
+      - targets: ['vector:9599']
+        labels: {project_id: beta, service: postgres}
+  - job_name: vector
+    static_configs:
+      - targets: ['vector:9600']
+  - job_name: logapi
+    static_configs:
+      - targets: ['logapi:9090']
+  - job_name: victoriametrics
+    static_configs:
+      - targets: ['victoriametrics:8428']

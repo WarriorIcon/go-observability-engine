@@ -1,0 +1,320 @@
+// Check access limits and verify that HTML and JSON agree when evidence is missing.
+
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go-observability-engine/internal/access"
+	"go-observability-engine/internal/incident"
+	"go-observability-engine/internal/logsearch"
+)
+
+var clock = time.Date(2026, 12, 12, 14, 29, 0, 0, time.UTC)
+
+type stores struct {
+	calls                atomic.Int32
+	logsErr, metricsErr  error
+	quiet, misses, stale bool
+}
+
+func (s *stores) Search(_ context.Context, q logsearch.Query) ([]logsearch.Event, error) {
+	s.calls.Add(1)
+	if q.EventID == "missing" {
+		return nil, nil
+	}
+	code := 503
+	return []logsearch.Event{{Project: q.Scope.Project(), Service: q.Service, EventID: "same", RequestID: "req-1",
+		Status: &code, Reason: "test_fault", TS: q.End.Add(-time.Second), Deployment: q.Deployment}}, s.logsErr
+}
+
+func (s *stores) Evidence(ctx context.Context, q logsearch.Query) ([]logsearch.Event, *time.Time, error) {
+	beat := q.End.Add(-time.Second)
+	if s.stale {
+		beat = q.End.Add(-20 * time.Second)
+	}
+	rows, err := s.Search(ctx, q)
+	if s.quiet || s.misses {
+		rows = nil
+	}
+	return rows, &beat, err
+}
+
+func (s *stores) Observe(_ context.Context, scope access.Scope, w incident.Window) (incident.Observations, error) {
+	s.calls.Add(1)
+	stamp := w.End.Add(-2 * time.Second)
+	o := incident.Observations{LastScrape: &stamp, ExporterScrape: &stamp, ProbeTime: &stamp, ExporterOK: true, ProbeOK: true}
+	if s.misses {
+		o.ClientErrors = 600
+	} else if !s.quiet {
+		o.Redirects = 480
+		o.ServerErrors = 120
+	}
+	return o, s.metricsErr
+}
+
+func (s *stores) ErrorMinutes(ctx context.Context, scope access.Scope, w incident.Window) ([]incident.ErrorMinute, error) {
+	s.calls.Add(1)
+	if _, ok := ctx.Deadline(); !ok || w.Mode != "live" || !scope.Valid() {
+		return nil, errors.New("unbounded history")
+	}
+	if s.quiet || scope.Project() == "beta" {
+		return nil, s.metricsErr
+	}
+	return []incident.ErrorMinute{{End: w.End.Truncate(time.Minute), ServerErrors: 12}}, s.metricsErr
+}
+
+func newTestAPI(t *testing.T, f *stores) *Server {
+	t.Helper()
+	users, err := access.New("a-secret", "b-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := New(users, f, incident.Service{Events: f, Counters: f}, f)
+	api.clock = func() time.Time { return clock }
+	return api
+}
+
+func get(h http.Handler, path, user string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", path, nil)
+	if user != "" {
+		req.SetBasicAuth(user, user[:1]+"-secret")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+const path = "/v1/projects/alpha/incident?service=shortener"
+const history = "&end=2026-12-12T14:28:00Z"
+
+func TestTenantGatesEveryPath(t *testing.T) {
+	f := new(stores)
+	api := newTestAPI(t, f).Handler()
+	for _, route := range []string{path, path + history, path[3:] + history,
+		"/v1/projects/alpha/logs?service=shortener&deployment=blue",
+		"/v1/projects/alpha/logs/same?service=bench"} {
+		f.calls.Store(0)
+		if w := get(api, route, ""); w.Code != 401 || w.Header().Get("WWW-Authenticate") == "" {
+			t.Fatalf("unauthenticated %s: %d", route, w.Code)
+		}
+		if w := get(api, route, "ben"); w.Code != 403 {
+			t.Fatalf("forbidden %s: %d", route, w.Code)
+		}
+		if f.calls.Load() != 0 {
+			t.Fatal("denied requests touched storage")
+		}
+		for user, project := range map[string]string{"alice": "alpha", "ben": "beta"} {
+			w := get(api, strings.Replace(route, "alpha", project, 1), user)
+			body := w.Body.String()
+			if w.Code != 200 || !strings.Contains(body, project) || !strings.Contains(body, "req-1") ||
+				(project == "beta" && strings.Contains(body, "alpha")) || (project == "alpha" && strings.Contains(body, "beta")) {
+				t.Fatalf("%s: %d, %s", route, w.Code, body)
+			}
+			if strings.Contains(body, "ZgotmplZ") {
+				t.Fatal("template refused an unsafe value")
+			}
+		}
+	}
+}
+
+func TestAuthenticationChallengePrecedesTenantCheck(t *testing.T) {
+	f := new(stores)
+	api := newTestAPI(t, f).Handler()
+	for _, tt := range []struct {
+		name, user, password string
+		want                 int
+	}{
+		{"malformed header", "", "", 401},
+		{"unknown user", "other", "a-secret", 401},
+		{"wrong password", "alice", "b-secret", 401},
+		{"invalid credentials for another project", "ben", "wrong", 401},
+		{"authenticated nonmember", "ben", "b-secret", 403},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", path, nil)
+			if tt.user == "" {
+				req.Header.Set("Authorization", "Basic malformed!")
+			} else {
+				req.SetBasicAuth(tt.user, tt.password)
+			}
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, req)
+			wantChallenge := ""
+			if tt.want == 401 {
+				wantChallenge = `Basic realm="Go Observability Engine"`
+			}
+			if w.Code != tt.want || w.Header().Get("WWW-Authenticate") != wantChallenge || f.calls.Load() != 0 {
+				t.Errorf("status %d, challenge %q, store calls %d", w.Code, w.Header().Get("WWW-Authenticate"), f.calls.Load())
+			}
+		})
+	}
+}
+
+func TestInvalidInputsNeverReachStores(t *testing.T) {
+	f := new(stores)
+	api := newTestAPI(t, f).Handler()
+	search := "/v1/projects/alpha/logs?service=shortener"
+	for _, url := range []string{path + "&service=shortener", path + "&project_id=beta", path + "&end=2026-12-12T14:28:51Z", path + "&end=2026-12-11T14:28:00Z", path + "&end=bad",
+		path + "&bad=%zz", search + "&start=2026-12-12T14:00:00Z", search + "&end=2026-12-12T14:30:00Z", search + "&deployment=%27",
+		search + "&start=2026-12-12T14:29:00Z", search + "&start=2026-12-12T14:29:01Z", "/v1/projects/alpha/logs?service=none"} {
+		if w := get(api, url, "alice"); w.Code != 400 {
+			t.Errorf("wanted 400 on %s, got %d", url, w.Code)
+		}
+	}
+	if f.calls.Load() != 0 {
+		t.Fatal("invalid input reached stores")
+	}
+}
+
+func TestOneAnswerInBothFormats(t *testing.T) {
+	for _, scenario := range []struct {
+		name            string
+		f               *stores
+		status          int
+		partial         bool
+		headline, match string
+	}{
+		{"incident", &stores{}, 200, false, "Server errors observed", `"error_fraction":0.2`},
+		{"quiet", &stores{quiet: true}, 200, false, "No requests observed", `"error_fraction":null`},
+		{"misses", &stores{misses: true}, 200, false, "Client errors observed", `"client_errors":600`},
+		{"expired", &stores{stale: true}, 200, true, "Partial evidence", `"state":"stale"`},
+		{"log timeout", &stores{logsErr: context.DeadlineExceeded}, 200, true, "Server errors observed", `"examples":null`},
+		{"no metrics", &stores{metricsErr: errors.New("secret")}, 200, true, "Request volume unknown", `"total":null`},
+		{"stale examples only", &stores{stale: true, metricsErr: errors.New("secret")}, 200, true, "Request volume unknown", `"state":"stale"`},
+		{"stale empty logs only", &stores{stale: true, quiet: true, metricsErr: errors.New("secret")}, 503, true, "No usable evidence", `"state":"stale"`},
+		{"offline", &stores{logsErr: errors.New("secret"), metricsErr: errors.New("secret")}, 503, true, "No usable evidence", `"examples":null`},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			api := newTestAPI(t, scenario.f).Handler()
+			w := get(api, path+history, "alice")
+			var report incident.Report
+			if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != scenario.status || report.Partial != scenario.partial || report.Mode != "historical" ||
+				!report.End.Equal(clock.Add(-time.Minute)) || !strings.Contains(w.Body.String(), scenario.match) ||
+				strings.Contains(w.Body.String(), "secret") {
+				t.Fatalf("%d: %s", w.Code, w.Body.String())
+			}
+			if scenario.f.quiet && report.Logs.Examples == nil {
+				t.Error("empty success must be []")
+			}
+			page := get(api, path[3:]+history, "alice")
+			if page.Code != scenario.status || !strings.Contains(page.Body.String(), scenario.headline) ||
+				strings.Contains(page.Body.String(), "secret") {
+				t.Errorf("%d: %s", page.Code, page.Body.String())
+			}
+		})
+	}
+}
+
+func TestLookupAndOperationalMetrics(t *testing.T) {
+	f := new(stores)
+	s := newTestAPI(t, f)
+	api := s.Handler()
+	if w := get(api, "/metrics", "alice"); w.Code != 404 {
+		t.Fatal("operator endpoint exposed on customer listener")
+	}
+	lookup := "/v1/projects/alpha/logs/missing?service=bench&start=2026-12-12T14:28:59.999999Z"
+	if w := get(api, lookup, "alice"); w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+	f.logsErr = context.DeadlineExceeded
+	if w := get(api, path, "alice"); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if w := get(api, "/v1/projects/alpha/logs?service=shortener", "alice"); w.Code != 503 {
+		t.Fatal(w.Code)
+	}
+	w := httptest.NewRecorder()
+	s.Metrics(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, sample := range []string{"logapi_partial_responses_total 1", `logapi_store_timeouts_total{store="clickhouse"} 2`, `logapi_request_duration_seconds_count{route="search",status="503"} 1`} {
+		if !strings.Contains(w.Body.String(), sample) {
+			t.Errorf("missing %q", sample)
+		}
+	}
+}
+
+func TestConcurrencyLimitIsPerProject(t *testing.T) {
+	f := new(stores)
+	s := newTestAPI(t, f)
+	api := s.Handler()
+	for range 4 {
+		s.gates["alpha"] <- struct{}{}
+	}
+	if got := get(api, path, "alice"); got.Code != 429 || f.calls.Load() != 0 {
+		t.Fatal("fifth request should be shed")
+	}
+	if got := get(api, strings.Replace(path, "alpha", "beta", 1), "ben"); got.Code != 200 {
+		t.Fatal("blocked unrelated project")
+	}
+}
+
+func TestProjectErrorMinutes(t *testing.T) {
+	f := new(stores)
+	api := newTestAPI(t, f).Handler()
+	const route = "/v1/projects/alpha/error-minutes"
+	for _, test := range []struct {
+		url, user string
+		code      int
+	}{
+		{route, "", 401}, {route, "ben", 403}, {route + "?project_id=beta", "alice", 400}, {route + "?start=yesterday", "alice", 400},
+	} {
+		if w := get(api, test.url, test.user); w.Code != test.code || f.calls.Load() != 0 {
+			t.Fatalf("history authorization or validation failed: %d", w.Code)
+		}
+	}
+	for _, test := range []struct{ project, user, expected string }{
+		{"alpha", "alice", `"minutes":[{"end":"2026-12-12T14:28:00Z","server_errors":12}]`},
+		{"beta", "ben", `"minutes":[]`},
+	} {
+		w := get(api, strings.Replace(route, "alpha", test.project, 1), test.user)
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, test.expected) || !strings.Contains(body, `"project_id":"`+test.project+`"`) || !strings.Contains(body, `"through":"2026-12-12T14:28:00Z"`) || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("history: %d %s", w.Code, body)
+		}
+	}
+	if f.calls.Load() != 2 {
+		t.Fatal("history must use one metrics read per project")
+	}
+	f.metricsErr = context.DeadlineExceeded
+	if w := get(api, route, "alice"); w.Code != 503 || !strings.Contains(w.Body.String(), "history_unavailable") {
+		t.Fatalf("unavailable history: %d", w.Code)
+	}
+	if w := get(api, path[3:], "alice"); w.Code != 200 || !strings.Contains(w.Body.String(), "Partial evidence") {
+		t.Fatal("metrics failure lost the log evidence")
+	}
+}
+
+func TestOnlyLivePagesPoll(t *testing.T) {
+	api := newTestAPI(t, new(stores)).Handler()
+	live := get(api, path[3:], "alice")
+	replay := get(api, path[3:]+history, "alice")
+	for _, fragment := range []string{"/assets/live.js", "Pause updates", "Pin this minute", "Minutes with 5xx errors"} {
+		if !strings.Contains(live.Body.String(), fragment) || strings.Contains(replay.Body.String(), fragment) {
+			t.Errorf("wrong page for %q", fragment)
+		}
+	}
+	for _, fragment := range []string{"Back to live", "Reload this minute"} {
+		if !strings.Contains(replay.Body.String(), fragment) || strings.Contains(live.Body.String(), fragment) {
+			t.Errorf("wrong page for %q", fragment)
+		}
+	}
+	for _, directive := range []string{"script-src 'self'", "connect-src 'self'"} {
+		if !strings.Contains(live.Header().Get("Content-Security-Policy"), directive) || strings.Contains(replay.Header().Get("Content-Security-Policy"), directive) {
+			t.Fatalf("unexpected scope for %q", directive)
+		}
+	}
+	if js := get(api, "/assets/live.js", ""); js.Code != 200 || !strings.HasPrefix(js.Header().Get("Content-Type"), "text/javascript") || !strings.Contains(js.Body.String(), "/error-minutes") {
+		t.Fatal("missing dashboard script")
+	}
+}

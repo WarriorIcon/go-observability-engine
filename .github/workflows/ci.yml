@@ -1,0 +1,15 @@
+# Run the native Go checks and isolated Compose tests on pushes and pull requests.
+name: Go and Compose
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+      - run: make test

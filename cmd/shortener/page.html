@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<!-- Create and open short links in one local project, then inspect its redirects. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>URL shortener · {{.Project}}</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark;--ink:#f2f6fc;--muted:#a3b1c1;--line:#283341;--mint:#58debc}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#0c1017;font:16px/1.5 system-ui,sans-serif}
+header{background:#0f151e;border-bottom:1px solid var(--line)}
+nav,.brand,.row{display:flex;align-items:center;gap:12px}
+nav{justify-content:space-between;flex-wrap:wrap;width:min(1040px,92%);margin:auto;padding:16px 0;font-size:15px}
+.brand{font-weight:650;letter-spacing:-.02em}
+a{color:var(--mint);text-underline-offset:4px;overflow-wrap:anywhere}
+a:hover{color:white}
+main{width:min(680px,92%);margin:clamp(42px,11vh,104px) auto}
+h1{margin:6px 0 24px;font-size:clamp(32px,6vw,44px);line-height:1.15;letter-spacing:-.045em;font-weight:620}
+p{margin:0;color:var(--muted);font-size:14px}
+.project{font-size:12px;font-weight:680;text-transform:uppercase;letter-spacing:.13em;color:var(--mint)}
+section{background:#121923;border:1px solid var(--line);border-radius:14px;padding:clamp(18px,4vw,30px)}
+label,h2{font-weight:600;font-size:16px;margin:0}
+.row{justify-content:space-between;margin:10px 0}
+input,button{border:1px solid #394758;border-radius:7px;color:inherit;font:inherit;padding:11px 14px}
+input,#short-link{font:15px/1.6 ui-monospace,Consolas,monospace;min-width:0}
+input{flex:1;background:#0b1017}
+button{cursor:pointer;font-weight:600;white-space:nowrap;background:#1b2634}
+button:hover{background:#273648}
+#create{background:var(--mint);border-color:transparent;color:#092b25}
+#create:hover{background:#87edd3}
+button:disabled{cursor:wait;opacity:.7}
+:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+#result{border-top:1px solid var(--line);margin-top:24px;padding-top:22px}
+#feedback{color:var(--mint)}
+#feedback:not(:empty){margin-top:14px}
+#feedback.error{color:#ff8988}
+#short-link{user-select:all}
+@media(max-width:560px){
+  .row{flex-direction:column;align-items:stretch}
+  input{font-size:16px}
+}
+</style>
+</head>
+<body>
+<header><nav>
+  <span class="brand">
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="1" y="1" width="30" height="30" rx="8" fill="#133731"/>
+      <path d="M5 17h5l4-10 4 18 4-11 2 3h3" fill="none" stroke="#58debc" stroke-width="2" stroke-linejoin="round"/>
+    </svg>
+    Go Observability Engine
+  </span>
+  <a id="incident" href="{{.IncidentURL}}" target="_blank" rel="noopener noreferrer">Incident dashboard <span aria-hidden="true">↗</span></a>
+</nav></header>
+<main>
+  <p class="project">Project {{.Project}}</p>
+  <h1>URL shortener</h1>
+  <section aria-label="Create a short link">
+    <form>
+      <label for="destination">Destination URL</label>
+      <div class="row">
+        <input id="destination" type="url" value="https://www.google.com/" required spellcheck="false" aria-describedby="hint">
+        <button id="create" type="submit">Create short link</button>
+      </div>
+      <p id="hint">Use a public HTTPS URL without credentials or a port. Short links work locally.</p>
+    </form>
+    <noscript>Enable JavaScript to create a link.</noscript>
+    <div id="result" hidden>
+      <h2>Your short link</h2>
+      <div class="row">
+        <a id="short-link" target="_blank" rel="noopener noreferrer"></a>
+        <button id="copy" type="button">Copy link</button>
+      </div>
+      <p>Open the link to record a redirect. Allow about 15 seconds for it to appear on the live dashboard.</p>
+    </div>
+    <p id="feedback" role="status"></p>
+  </section>
+</main>
+<script>
+const form = document.querySelector("form");
+const destination = document.getElementById("destination");
+const create = document.getElementById("create");
+const result = document.getElementById("result");
+const link = document.getElementById("short-link");
+const feedback = document.getElementById("feedback");
+
+function clearResult() {
+  result.hidden = true;
+  link.removeAttribute("href");
+  link.textContent = "";
+  feedback.className = "";
+  feedback.textContent = "";
+}
+
+destination.addEventListener("input", clearResult);
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (create.disabled) return;
+  clearResult();
+  create.disabled = destination.readOnly = true;
+  feedback.textContent = "Creating link…";
+  try {
+    const response = await fetch("/links", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({destination: destination.value.trim()})
+    });
+    if (response.status !== 201) {
+      feedback.className = "error";
+      feedback.textContent = response.status === 400
+        ? "Enter a full HTTPS URL with a domain name, such as https://www.google.com/."
+        : "The shortener is unavailable. Try again in a moment.";
+      return;
+    }
+    const {code} = await response.json();
+    if (typeof code !== "string" || !/^[A-Za-z0-9_-]+$/.test(code)) throw new Error();
+    link.href = "/r/" + encodeURIComponent(code);
+    link.textContent = link.href;
+    result.hidden = false;
+    feedback.textContent = "Link created.";
+  } catch {
+    feedback.className = "error";
+    feedback.textContent = "Could not confirm link creation. Check the connection and try again.";
+  } finally {
+    create.disabled = destination.readOnly = false;
+  }
+});
+
+document.getElementById("copy").addEventListener("click", async () => {
+  const url = link.href;
+  try {
+    await navigator.clipboard.writeText(url);
+    if (link.href === url) feedback.textContent = "Link copied.";
+  } catch {
+    if (link.href !== url) return;
+    const selection = window.getSelection();
+    selection.selectAllChildren(link);
+    feedback.textContent = "Link selected. Press Ctrl+C or ⌘C to copy.";
+  }
+});
+</script>
+</body>
+</html>

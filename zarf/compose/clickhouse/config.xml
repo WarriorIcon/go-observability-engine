@@ -1,0 +1,6 @@
+<!-- Let other containers reach ClickHouse and flush query logs frequently for insert measurements. -->
+<clickhouse>
+  <logger><level>warning</level></logger>
+  <listen_host replace="replace">0.0.0.0</listen_host>
+  <query_log><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>
+</clickhouse>

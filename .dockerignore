@@ -1,0 +1,10 @@
+# Limit Docker's build context to Go sources, module files and embedded browser pages.
+*
+!go.mod
+!go.sum
+!cmd/**/*.go
+!cmd/shortener/page.html
+!internal/**/*.go
+!internal/dashboard/page.html
+!internal/dashboard/live.js
+!integration/**/*.go

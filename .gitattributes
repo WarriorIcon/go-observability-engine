@@ -1,0 +1,3 @@
+# Use Unix line endings for source and scripts, and preserve PNG files byte for byte.
+* text=auto eol=lf
+*.png binary

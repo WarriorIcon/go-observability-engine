@@ -1,0 +1,188 @@
+# Run two URL shorteners with separate databases and one shared observability stack.
+name: go-observability-engine
+
+# Reusable settings. Only entries under services create containers.
+x-postgres: &postgres
+  image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+  healthcheck:
+    test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "shortener"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+# Each Go service selects a program from the image built by logapi.
+x-go-service: &go-service
+  image: go-observability-engine:${COMPOSE_PROJECT_NAME}
+  pull_policy: never
+  user: "${LAB_UID}:${LAB_GID}"
+  read_only: true
+  cap_drop: [ALL]
+  volumes:
+    - ../../${LAB_DIR}/reports:/reports
+
+x-credentials: &credentials
+  ALICE_PASSWORD: ${ALICE_PASSWORD}
+  BEN_PASSWORD: ${BEN_PASSWORD}
+  PUBLIC_URL: http://127.0.0.1:${LAB_PORT}
+
+services:
+
+  postgres-alpha:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: shortener
+      POSTGRES_PASSWORD: ${ALPHA_ADMIN}
+      APP_PASSWORD: ${ALPHA_APP}
+      PROBE_PASSWORD: ${ALPHA_PROBE}
+    volumes:
+      - pg-alpha:/var/lib/postgresql/data
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/10-links.sh:ro
+
+  url-shortener-alpha:
+    <<: *go-service
+    command: [shortener]
+    depends_on:
+      postgres-alpha: {condition: service_healthy}
+      vector: {condition: service_started}
+    environment:
+      PROJECT_ID: alpha
+      DEPLOYMENT_ID: blue
+      REPLICA_ID: alpha-1
+      DATABASE_URL: postgres://app:${ALPHA_APP}@postgres-alpha:5432/shortener?sslmode=disable&connect_timeout=1
+      VECTOR_URL: http://vector:8081
+      ENABLE_FAULTS: "true"
+      LEDGER_PATH: /reports/alpha-sender.ndjson
+    healthcheck:
+      test: ["CMD","wget","-qO-","http://127.0.0.1:8080/readyz"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  postgres-beta:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: shortener
+      POSTGRES_PASSWORD: ${BETA_ADMIN}
+      APP_PASSWORD: ${BETA_APP}
+      PROBE_PASSWORD: ${BETA_PROBE}
+    volumes:
+      - pg-beta:/var/lib/postgresql/data
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/10-links.sh:ro
+
+  url-shortener-beta:
+    <<: *go-service
+    command: [shortener]
+    depends_on:
+      postgres-beta: {condition: service_healthy}
+      vector: {condition: service_started}
+    environment:
+      PROJECT_ID: beta
+      DEPLOYMENT_ID: blue
+      REPLICA_ID: beta-1
+      DATABASE_URL: postgres://app:${BETA_APP}@postgres-beta:5432/shortener?sslmode=disable&connect_timeout=1
+      VECTOR_URL: http://vector:8082
+      ENABLE_FAULTS: "true"
+      LEDGER_PATH: /reports/beta-sender.ndjson
+    healthcheck:
+      test: ["CMD","wget","-qO-","http://127.0.0.1:8080/readyz"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8-alpine@sha256:87e0a5b72f5465b18eacca7c76850e7ff551c9795c50e451f5646299e5e24146
+    environment:
+      CLICKHOUSE_USER: operator
+      CLICKHOUSE_PASSWORD: ${CH_ADMIN}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      READER_PASSWORD: ${CH_READER}
+      WRITER_PASSWORD: ${CH_WRITER}
+    volumes:
+      - logs:/var/lib/clickhouse
+      - ./clickhouse/init.sh:/docker-entrypoint-initdb.d/10-events.sh:ro
+      - ./clickhouse/config.xml:/etc/clickhouse-server/config.d/lab.xml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user reader --password \"$$READER_PASSWORD\" --query 'SELECT count() FROM lab.events' >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    cpus: 2
+    mem_limit: 3g
+
+  vector:
+    image: timberio/vector:0.51.1-alpine@sha256:2d16ae87ec395508366f3c064899d374fbe04de6e64c3a613ed64aedbee034b4
+    command: ["--config", "/etc/vector/vector.yaml"]
+    environment:
+      WRITER_PASSWORD: ${CH_WRITER}
+      ALPHA_PROBE: ${ALPHA_PROBE}
+      BETA_PROBE: ${BETA_PROBE}
+      BATCH_EVENTS: "${BATCH_EVENTS:-50}"
+      BATCH_SECONDS: "${BATCH_SECONDS:-0.5}"
+    depends_on:
+      clickhouse: {condition: service_healthy}
+    cpus: 1
+    mem_limit: 512m
+    volumes:
+      - ./vector/vector.yaml:/etc/vector/vector.yaml:ro
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.128.0@sha256:c27e736a8aff888cf30c4f20ec648b767358694993d87e89afc6bf80f28991da
+    command: ["-promscrape.config=/etc/vm/scrape.yml", "-retentionPeriod=7d", "-storageDataPath=/data"]
+    volumes:
+      - metrics:/data
+      - ${VM_SCRAPE_FILE:-./victoria/scrape.yml}:/etc/vm/scrape.yml:ro
+
+  logapi:
+    <<: *go-service
+    build:
+      context: ../..
+      dockerfile: zarf/docker/Dockerfile
+    command: [logapi]
+    volumes: []
+    environment:
+      <<: *credentials
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: reader
+      CLICKHOUSE_PASSWORD: ${CH_READER}
+      VICTORIA_URL: http://victoriametrics:8428
+    ports: ["127.0.0.1:${LAB_PORT}:8080"]
+    healthcheck:
+      test: ["CMD","wget","-qO-","http://127.0.0.1:8080/healthz"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  traffic:
+    <<: *go-service
+    profiles: [tools]
+    entrypoint: [traffic]
+    environment: *credentials
+
+  check:
+    <<: *go-service
+    profiles: [tools]
+    entrypoint: [check, "-test.v"]
+    environment:
+      <<: *credentials
+      CH_READER: ${CH_READER}
+      CH_ADMIN: ${CH_ADMIN}
+      LAB_CHECK: "1"
+
+  grafana:
+    image: grafana/grafana:12.3.3@sha256:9e1e77ade304069aee3196e9a4f210830e96e80ce9a2640891eccc324b152faf
+    profiles: [ops]
+    ports: ["127.0.0.1:13000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - ./grafana:/etc/grafana/provisioning:ro
+
+# Keep the existing volume names so service renames reuse the same databases.
+volumes:
+  pg-alpha:
+  pg-beta:
+  logs:
+  metrics:

@@ -1,0 +1,12 @@
+# Connect Grafana to the Prometheus-compatible query API exposed by VictoriaMetrics.
+apiVersion: 1
+datasources:
+  - name: VictoriaMetrics
+    uid: lab-vm
+    type: prometheus
+    access: proxy
+    url: http://victoriametrics:8428
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s

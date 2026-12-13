@@ -1,0 +1,7 @@
+# Tell Grafana where to load the operator dashboard defined in engine.json.
+apiVersion: 1
+providers:
+  - name: Go Observability Engine
+    type: file
+    options:
+      path: /etc/grafana/provisioning/dashboards

@@ -1,0 +1,10 @@
+# Map the four Compose data volumes to directories on the VM's retained disk.
+volumes:
+  pg-alpha:
+    driver_opts: {type: none, o: bind, device: /srv/goobs/pg-alpha}
+  pg-beta:
+    driver_opts: {type: none, o: bind, device: /srv/goobs/pg-beta}
+  logs:
+    driver_opts: {type: none, o: bind, device: /srv/goobs/logs}
+  metrics:
+    driver_opts: {type: none, o: bind, device: /srv/goobs/metrics}

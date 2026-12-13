@@ -1,0 +1,122 @@
+# Route access logs to ClickHouse and expose independent PostgreSQL probes for VictoriaMetrics.
+sources:
+  # Separate listeners supply trusted routing information, never a client label.
+  alpha:
+    type: http_server
+    address: 0.0.0.0:8081
+    framing: {method: newline_delimited}
+    decoding: {codec: json}
+  beta:
+    type: http_server
+    address: 0.0.0.0:8082
+    framing: {method: newline_delimited}
+    decoding: {codec: json}
+  bench:
+    type: http_server
+    address: 0.0.0.0:8083
+    framing: {method: newline_delimited}
+    decoding: {codec: json}
+  pg_alpha:
+    type: postgresql_metrics
+    namespace: postgresql
+    endpoints: ["postgresql://probe:${ALPHA_PROBE}@postgres-alpha:5432/shortener?sslmode=disable"]
+    scrape_interval_secs: 5
+  pg_beta:
+    type: postgresql_metrics
+    namespace: postgresql
+    endpoints: ["postgresql://probe:${BETA_PROBE}@postgres-beta:5432/shortener?sslmode=disable"]
+    scrape_interval_secs: 5
+  diagnostics:
+    type: internal_metrics
+    scrape_interval_secs: 5
+
+transforms:
+  scope_alpha:
+    type: remap
+    inputs: [alpha]
+    source: |
+      .project_id = "alpha"
+      .service = "shortener"
+  scope_beta:
+    type: remap
+    inputs: [beta]
+    source: |
+      .project_id = "beta"
+      .service = "shortener"
+  scope_bench:
+    type: remap
+    inputs: [bench]
+    source: |
+      .project_id = "alpha"
+      .service = "bench"
+  events:
+    type: remap
+    inputs: [scope_alpha, scope_beta, scope_bench]
+    drop_on_error: true
+    drop_on_abort: true
+    source: |
+      t = parse_timestamp!(string!(.ts), format: "%+")
+      assert!(.kind == "access" || .kind == "heartbeat")
+      assert!(length(string!(.event_id)) > 0 && length(string!(.event_id)) <= 192)
+      if .kind == "access" {
+        status = int!(.status)
+        assert!(status >= 100 && status <= 599)
+      } else {
+        .status = null
+      }
+      . = {
+        "ts": format_timestamp!(t, format: "%Y-%m-%d %H:%M:%S%.3f", timezone: "UTC"),
+        "project_id": .project_id, "service": .service,
+        "event_id": .event_id, "run_id": string(.run_id) ?? "",
+        "request_id": string(.request_id) ?? "", "kind": .kind,
+        "deployment_id": string(.deployment_id) ?? "", "replica_id": string(.replica_id) ?? "",
+        "status": .status, "reason": string(.reason) ?? "",
+        "payload": string(.payload) ?? ""
+      }
+  probe_alpha:
+    type: remap
+    inputs: [pg_alpha]
+    source: |
+      if .name != "up" { abort }
+      del(.tags)
+  probe_beta:
+    type: remap
+    inputs: [pg_beta]
+    source: |
+      if .name != "up" { abort }
+      del(.tags)
+
+sinks:
+  logs:
+    type: clickhouse
+    inputs: [events]
+    endpoint: http://clickhouse:8123
+    database: lab
+    table: events
+    auth: {strategy: basic, user: writer, password: "${WRITER_PASSWORD}"}
+    acknowledgements: {enabled: true}
+    buffer: {type: memory, max_events: 1000, when_full: block}
+    batch:
+      max_events: ${BATCH_EVENTS:-50}
+      max_bytes: 4194304
+      timeout_secs: ${BATCH_SECONDS:-0.5}
+    request:
+      timeout_secs: 15
+      retry_attempts: 1
+      retry_initial_backoff_secs: 1
+      retry_max_duration_secs: 1
+  export_probe_alpha:
+    type: prometheus_exporter
+    inputs: [probe_alpha]
+    address: 0.0.0.0:9598
+    suppress_timestamp: false
+  export_probe_beta:
+    type: prometheus_exporter
+    inputs: [probe_beta]
+    address: 0.0.0.0:9599
+    suppress_timestamp: false
+  export_diagnostics:
+    type: prometheus_exporter
+    inputs: [diagnostics]
+    address: 0.0.0.0:9600
+    suppress_timestamp: true

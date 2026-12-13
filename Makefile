@@ -1,0 +1,16 @@
+# Start the local project, generate a repeatable incident or run the verification suites.
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+commands := up traffic down links credentials status unit test smoke recovery bench reset
+.PHONY: help $(commands) demo ops
+
+help:
+	@echo "make up           Start both shorteners, incident dashboards and Grafana"
+	@echo "make traffic      Simulate an Alpha incident and compare Beta"
+	@echo "make down         Stop the local stack and keep its data"
+	@echo "Inspect           make links | credentials | status"
+	@echo "Verify            make unit | test | smoke | recovery | bench"
+
+# Preserve the previous demo and ops entry points for existing checkouts.
+$(commands) demo ops:
+	@bash zarf/scripts/stack.sh $@

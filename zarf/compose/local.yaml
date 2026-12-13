@@ -1,0 +1,19 @@
+# Publish only the browser handlers on loopback for the local developer stack.
+services:
+  url-shortener-alpha:
+    ports: ["127.0.0.1:${ALPHA_WEB_PORT}:8081"]
+    environment:
+      LOCAL_DASHBOARD_URL: http://127.0.0.1:${LAB_PORT}
+  url-shortener-beta:
+    ports: ["127.0.0.1:${BETA_WEB_PORT}:8081"]
+    environment:
+      LOCAL_DASHBOARD_URL: http://127.0.0.1:${LAB_PORT}
+  grafana:
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  check:
+    environment:
+      GRAFANA_DASHBOARD_URL: ${GRAFANA_DASHBOARD_URL}

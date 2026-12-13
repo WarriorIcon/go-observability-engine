@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+{{/* Render the same project and minute as the JSON incident response. */ -}}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Project}} · {{.Service}} incident</title>
+<style>
+:root{color-scheme:dark;--paper:#0c1017;--surface:#121923;--line:#283341;--muted:#a3b1c1;--ink:#f2f6fc;--mint:#58debc;--amber:#f8c572;--rose:#ff8988}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{border-bottom:1px solid var(--line);background:#0f151e}
+main,header div{width:min(1040px,93vw);margin:auto}
+header div,.row,nav,form,.brand,.key,.evidence div,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header div,.row,.evidence div{justify-content:space-between}
+header div{min-height:64px;padding:10px 0}
+.brand{font-size:17px;letter-spacing:-.02em;font-weight:650}
+.brand svg{color:var(--mint)}
+small,p,.muted{color:var(--muted)} p{margin:0}
+a{color:var(--mint);text-underline-offset:4px}
+nav{gap:18px}
+a:hover{color:white}
+button,input,.pill{font:inherit;border:1px solid #394758;border-radius:7px;color:inherit;background:#1b2634;padding:8px 13px}
+button,.pill{cursor:pointer;text-decoration:none;font-weight:550}
+button:hover,.pill:hover{background:#273648}
+input{background:#0b1017;width:21em;max-width:100%}
+input,code,pre,.mono{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+:focus-visible{outline:2px solid var(--mint);outline-offset:4px}
+h1,h2,h3{margin:0;line-height:1.24}
+h1{font-size:clamp(29px,5vw,40px);letter-spacing:-.045em;font-weight:620}
+h2{font-size:19px;letter-spacing:-.02em;font-weight:600}
+h3{font-size:15px;font-weight:600}
+.hero{padding:34px 0 18px}
+.kicker{text-transform:uppercase;font-size:11px;font-weight:680;letter-spacing:.13em;color:var(--muted);margin:0 0 9px}
+.badge{display:inline-flex;align-items:center;gap:8px;font-weight:550;font-size:13px;border:1px solid currentColor;border-radius:20px;padding:5px 11px}
+.badge:before,.dot:before{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%}
+.good,.current,.passed{color:var(--mint)}
+.warn,.unknown,.stale{color:var(--amber)}
+.bad,.failed,.unavailable{color:var(--rose)}
+.range{margin-bottom:20px}
+.range summary{list-style:none;color:var(--mint);cursor:pointer;display:inline-block;font-size:14px}
+.range form{margin-top:12px}
+.range label{font-size:14px}
+.range small{display:block;margin-top:6px}
+.overview,.events,.evidence article{background:var(--surface);border:1px solid var(--line);border-radius:13px}
+.overview{display:grid;grid-template-columns:30% 1fr;padding:26px 30px;gap:32px;align-items:center}
+.primary{border-right:1px solid var(--line)}
+.rate{font-weight:580;letter-spacing:-.055em;font-size:clamp(42px,6vw,66px);line-height:1.2;margin-bottom:6px}
+.legend{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.legend strong{display:block;font-size:24px;letter-spacing:-.025em;font-weight:550}
+.dot{font-size:13px;display:flex;align-items:center;gap:6px}
+.bar{display:flex;gap:0;overflow:hidden;border-radius:5px;height:10px;background:#2a3546;margin:15px 0}
+.bar span{background:currentColor;flex-basis:0}
+.evidence{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:14px 0 24px}
+.evidence article{padding:18px 20px}
+.evidence b{font-size:13px;font-weight:570;text-transform:capitalize}
+.evidence p{margin-top:8px;font-size:14px}
+.events{overflow:hidden}
+.events .row{padding:19px 22px}
+.events details,.empty{border-top:1px solid var(--line)}
+.events summary{cursor:pointer;padding:13px 22px;list-style:none;display:grid;align-items:center;grid-template-columns:100px 50px 1fr 1.2fr 1fr auto;gap:10px}
+.summary:hover,.events summary:hover,.events details[open]{background:#18222f}
+.events summary:after{content:"+";font-size:18px;color:var(--muted)}
+.events details[open] summary:after{content:"−"}
+summary::-webkit-details-marker{display:none}
+pre{margin:0 22px 18px;padding:15px;color:#cddbf0;background:var(--paper);border-radius:7px;overflow:auto}
+code{overflow-wrap:anywhere}
+.empty{padding:24px 22px}
+footer{font-size:13px;color:var(--muted);padding:18px 0 32px}
+#poll{font-size:13px;margin:0 0 12px}
+#history{padding:18px 21px;background:var(--surface);border:1px solid var(--line);border-radius:13px;margin:14px 0}
+#history p{font-size:13px;margin-top:6px}
+#minutes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:9px;max-height:172px;overflow:auto;padding:4px}
+#minutes:not(:empty){margin:10px -4px -4px}
+#minutes:empty{display:none}
+#minutes a{display:flex;align-items:center;justify-content:space-between;gap:9px;background:var(--paper);border:1px solid var(--line);padding:10px 12px;font-size:14px;text-decoration:none;border-radius:7px}
+#minutes a:hover{border-color:var(--mint)}
+#minutes a:after{content:"↗"}
+#minutes b{color:var(--rose);margin-left:auto}
+#minutes time{color:var(--ink)}
+@media(max-width:760px){
+nav{gap:12px;font-size:14px}
+#history{padding:16px}
+.overview,.evidence{grid-template-columns:1fr;gap:14px}
+.primary{border-right:0;border-bottom:1px solid var(--line);padding-bottom:15px}
+.overview{padding:20px}.hero{padding-top:25px}.evidence{gap:8px}
+.events summary{grid-template-columns:1fr auto auto;gap:5px 10px;padding:12px 16px}
+.events summary .reason{grid-column:1/3}
+.events summary .location{display:none}
+.events summary:after{grid-area:1/3/3/4}
+.events summary .identifier{grid-column:1/3}
+.dot{font-size:12px}.legend strong{font-size:21px}
+input{width:100%}
+}
+</style>
+{{if eq .Mode "live"}}<script defer src="/assets/live.js"></script>{{end}}
+</head>
+<body>
+<header><div>
+<span class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+<rect x="1" y="1" width="30" height="30" rx="8" fill="#133731"/>
+<path d="M5 17h5l4-10 4 18 4-11 2 3h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+</svg>Incident explorer</span>
+<nav><a id="json" href="/v1/projects/{{.Project}}/incident?service=shortener&amp;end={{rfc .End}}">View JSON</a>
+{{if eq .Mode "live"}}
+<a id="pin" href="?service=shortener&amp;end={{rfc .End}}">Pin this minute</a>
+<button id="pause" type="button" hidden>Pause updates</button>
+<noscript><a href="?service=shortener">Refresh now</a></noscript>
+{{else}}
+<a href="?service=shortener&amp;end={{rfc .End}}">Reload this minute</a>
+<a class="pill" href="/projects/{{.Project}}/incident?service=shortener">Back to live</a>
+{{end}}</nav>
+</div></header>
+<main data-project="{{.Project}}" data-mode="{{.Mode}}">
+<div id="reading">
+<div class="row hero">
+<div><p class="kicker">Project {{.Project}} &nbsp; / &nbsp; {{.Service}}</p><h1>{{headline .}}</h1></div>
+{{if not .HasEvidence}}<span class="badge bad">503 · Unavailable</span>{{else if .Partial}}<span class="badge warn">Partial evidence</span>{{else}}<span class="badge good">Evidence complete</span>{{end}}
+</div>
+<details class="range">
+<summary>{{if eq .Mode "live"}}Live · last 60 s · 10 s delay{{else}}Historical{{end}} &nbsp; / &nbsp; {{date .Start}} · {{time .Start}} – {{time .End}} UTC &nbsp; ▾</summary>
+<form method="get"><input type="hidden" name="service" value="shortener">
+<label for="end">Minute ending at</label><input type="text" id="end" name="end" value="{{rfc .End}}" required>
+<button>Open window</button></form>
+<small>Use RFC 3339 within the last 24 hours, at least ten seconds ago. Late events can change earlier results.</small>
+</details>
+{{if eq .Mode "live"}}<p id="poll" role="status">Auto-refresh requires JavaScript.</p>{{end}}
+<section class="overview" aria-label="Response breakdown">
+<div class="primary">
+<p class="kicker">5xx error rate</p>
+<div class="rate {{if highlight .Metrics.ServerErrors}}bad{{else if .Metrics.ErrorFraction}}good{{end}}">{{percent .Metrics.ErrorFraction}}</div>
+<p>{{if .Metrics.Total}}{{count .Metrics.Total}} HTTP responses{{else}}Count unknown{{end}}</p>
+</div>
+<div>
+<div class="legend">
+<div><span class="dot good">3xx redirects</span><strong>{{count .Metrics.Redirects}}</strong></div>
+<div><span class="dot warn">4xx client</span><strong>{{count .Metrics.ClientErrors}}</strong></div>
+<div><span class="dot bad">5xx server</span><strong>{{count .Metrics.ServerErrors}}</strong></div>
+</div>
+<div class="bar" aria-hidden="true"><span class="good" style="flex-grow:{{size .Metrics.Redirects}}"></span><span class="warn" style="flex-grow:{{size .Metrics.ClientErrors}}"></span><span class="bad" style="flex-grow:{{size .Metrics.ServerErrors}}"></span></div>
+<p>{{if not .Metrics.Total}}Without reliable counters, logs alone cannot establish the error fraction.{{else if not .Metrics.ErrorFraction}}No requests in this minute, so there is no error rate.{{else}}Counts are estimates from five-second samples. Older requests leave the window as it moves.{{end}}</p>
+</div>
+</section>
+</div>
+{{if eq .Mode "live"}}
+<section id="history" aria-labelledby="history-heading" hidden>
+<div class="row"><h2 id="history-heading">Minutes with 5xx errors</h2><small id="through">Last 24 hours · UTC</small></div>
+<p id="hint">Looking up completed minutes…</p>
+<div id="minutes"></div>
+</section>
+{{end}}
+<div id="details">
+<section aria-label="Evidence at the end of the minute" class="evidence">
+<article><div><h3>HTTP counters</h3><b class="{{.Metrics.State}}">{{.Metrics.State}}</b></div>
+<p>Scrape · {{age .End .Metrics.LastScrape}}</p>{{with .Metrics.Reason}}<small>{{human .}}</small>{{end}}</article>
+<article><div><h3>PostgreSQL</h3><b class="{{.Database.State}}">{{.Database.State}}</b></div>
+<p>Probe · {{age .End .Database.ObservedAt}}</p>{{with .Database.Reason}}<small>{{human .}}</small>{{end}}</article>
+<article><div><h3>Log delivery</h3><b class="{{.Logs.State}}">{{.Logs.State}}</b></div>
+<p>Heartbeat · {{age .End .Logs.LastHeartbeat}}</p>{{with .Logs.Reason}}<small>{{human .}}</small>{{end}}</article>
+</section>
+<section class="events">
+<div class="row"><h2>5xx examples in this minute</h2><small>Up to ten · newest first</small></div>
+{{range .Logs.Examples}}
+<details><summary><code class="muted">{{time .TS}}</code><code class="bad">{{.Status}}</code>
+<code class="identifier">{{.RequestID}}</code><span class="reason">{{human .Reason}}</span><small class="location">{{.Deployment}} / {{.Replica}}</small></summary>
+<pre>{{pretty .}}</pre></details>
+{{else}}
+<p class="empty">{{if eq .Logs.State "unavailable"}}The log query failed. Examples are unavailable.{{else if eq .Logs.State "stale"}}No matching records yet. The heartbeat is stale, so more records may arrive.{{else}}No matching 5xx records in this minute.{{end}}</p>
+{{end}}
+</section>
+<footer class="row"><span>Observation ages refer to the window end.</span><span>Queried {{time .QueriedAt}} UTC</span></footer>
+</div>
+</main>
+</body>
+</html>

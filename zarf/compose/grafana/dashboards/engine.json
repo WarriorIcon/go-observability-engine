@@ -1,0 +1,333 @@
+{
+  "uid": "engine",
+  "title": "Engine",
+  "description": "Compare shortener errors, log delivery, database probes and API performance across both projects.",
+  "tags": [
+    "operator"
+  ],
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "timezone": "utc",
+  "panels": [
+    {
+      "id": 9,
+      "title": "Shortener 5xx percentage · rolling minute",
+      "description": "Share of redirect requests that returned HTTP 5xx in the preceding 60 seconds, by project. Minutes with no requests or a failed scrape are left blank.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "decimals": 1,
+          "custom": {
+            "spanNulls": false
+          }
+        }
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "max"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum by (project_id) (increase(redirect_requests_total{job=\"shortener\",status_class=\"5xx\"}[1m])) / (sum by (project_id) (increase(redirect_requests_total{job=\"shortener\"}[1m])) > 0)) and on (project_id) (min by (project_id) (min_over_time(up{job=\"shortener\"}[1m])) == 1)",
+          "legendFormat": "{{project_id}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Shortener 5xx responses · rolling minute",
+      "description": "Estimated number of HTTP 5xx responses to redirect requests in the preceding 60 seconds, by project. During make traffic, compare the spike on Alpha with Beta. Minutes with a failed scrape are left blank.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "decimals": 0,
+          "custom": {
+            "spanNulls": false
+          }
+        }
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "max"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (project_id) (increase(redirect_requests_total{job=\"shortener\",status_class=\"5xx\"}[1m])) and on (project_id) (min by (project_id) (min_over_time(up{job=\"shortener\"}[1m])) == 1)",
+          "legendFormat": "{{project_id}}"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "title": "Waiting events",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "telemetry_queue_depth",
+          "legendFormat": "{{project_id}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Oldest waiting event",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "telemetry_oldest_event_age_seconds",
+          "legendFormat": "{{project_id}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Rejected events · last minute",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(telemetry_rejected_total[1m])",
+          "legendFormat": "{{project_id}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Probe result",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "postgresql_up",
+          "legendFormat": "{{project_id}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "API response p95",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le,route) (rate(logapi_request_duration_seconds_bucket[1m])))",
+          "legendFormat": "{{route}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Partial responses · last minute",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(logapi_partial_responses_total[1m])",
+          "legendFormat": "partial"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Collector errors · last minute",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (component_id) (increase(vector_component_errors_total[1m]))",
+          "legendFormat": "{{component_id}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Scrape success",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-vm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up",
+          "legendFormat": "{{job}} / {{instance}}"
+        }
+      ]
+    }
+  ]
+}

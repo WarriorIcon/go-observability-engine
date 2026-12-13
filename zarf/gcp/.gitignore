@@ -1,0 +1,7 @@
+# Keep local Terraform state, inputs, plans and deployment archives out of Git.
+.terraform/
+*.tfstate*
+*.tfvars*
+*.tfplan
+*.tgz
+crash*.log
