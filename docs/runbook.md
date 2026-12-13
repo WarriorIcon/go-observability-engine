@@ -14,6 +14,10 @@ Create a link to `https://www.google.com/` and follow it. Only the redirect incr
 
 `make traffic` waits for coverage, runs one incident and verifies both projects. Avoid manual requests during the run. Its replay links span the entire fault, even across a clock boundary.
 
+To send an exact number of redirect attempts, run `make traffic REQUESTS=600 RPS=100`. The two app instances split the total, with Alpha taking the first and any odd extra request. Creating the initial links is separate. The default rate is 100 combined requests/s. Omitting the count schedules one minute at the chosen rate. The custom mode permits 1–1,000 requests/s for up to one hour. Supply whole numbers without commas. It starts immediately, so a fresh stack can show partial metrics. Avoid overlapping workloads.
+
+Custom traffic fails every fifth Alpha request throughout the run. Set `FAULT_EVERY=0` for healthy traffic or `FAULT_EVERY=N` to fail every Nth Alpha request. Check the terminal for planned vs unexpected responses and client p95. This command does not perform ID reconciliation. Use the [delivery test](#interpret-a-delivery-trial) to investigate lost events.
+
 The live page refreshes every five seconds. Open a log to pause or choose **Pin this minute** to freeze the window. **Back to live** resumes updates. A network failure leaves the previous report visible with a warning. History lists sampled 5xx minutes over 24 hours. Gaps can hide failures.
 
 In Grafana, compare the two shortener error panels with **Waiting events**. A brief queue spike that drains shows events waiting for delivery. Watch for growing queue age, persistent backlog or rejections. A 503 can be delivered successfully as a log event while the database probe remains healthy. Widen the Grafana time range to see an older run. No notification rules are configured.
@@ -84,4 +88,22 @@ To compare against the previous local setting, use `BATCH_SECONDS=0.5 make up` a
 
 If an interrupted run leaves services behind, inspect the named project before cleanup. For example, `(source zarf/scripts/common.sh recovery; dc ps -a)`. To stop only that project, run `(source zarf/scripts/common.sh recovery && stop_workload && dc down)`. For the demo, `make down` stops the shorteners first so queued events can drain, then shuts down monitoring and preserves the database volumes. To intentionally discard only the demo database volumes, run `make reset` and identify the project when prompted. Reports and settings remain on disk.
 
-Keep `.lab` private and archive or remove local run reports when you are finished. Log events expire by a 48-hour ClickHouse TTL and VictoriaMetrics uses seven-day retention. Cleanup is asynchronous. The run reports are separate files without an automatic expiry.
+## Disk use and retention
+
+The two PostgreSQL databases hold short links. ClickHouse stores access events for 48 hours and VictoriaMetrics keeps seven days of samples. Raw test reports and sender records in `.lab` have no automatic expiry. Keep them private. Inspect space with `du -sh .lab/*/reports` and `docker system df -v` before running longer tests.
+
+The [ClickHouse configuration](../zarf/compose/clickhouse/config.xml) disables stack-sample and processor profiling and keeps one day of query, part, text, metric, asynchronous metric and error logs. Query and part logs support the benchmarks. Expiry happens during [background merges](https://clickhouse.com/docs/reference/system-tables/overview), so it cannot enforce a hard byte limit.
+
+**Upgrading an existing demo.** Run `make down` and `make up` once to reload the mounted configuration and rebuild the traffic program. This preserves data volumes. ClickHouse can leave old diagnostic tables under their original names or with a numeric suffix. These historical tables can retain space even after writes stop. Review sizes before deciding whether to remove any historical data. `make reset` also deletes customer links and incident history.
+
+Inspect active table sizes without reading any event contents.
+
+```bash
+(
+  source zarf/scripts/common.sh demo
+  dc exec -T clickhouse clickhouse-client --user operator --query "
+    SELECT database, table, formatReadableSize(sum(bytes_on_disk))
+    FROM system.parts WHERE active AND database IN ('system', 'lab')
+    GROUP BY database, table ORDER BY sum(bytes_on_disk) DESC LIMIT 15"
+)
+```

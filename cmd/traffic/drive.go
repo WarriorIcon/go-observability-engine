@@ -179,7 +179,11 @@ func drive(c settings, client *http.Client, raw io.Writer, demo bool) (*driveRep
 	}
 	targets := []target{{"alpha", c.alpha, "", c.rps}, {"beta", c.beta, "", c.betaRPS}}
 	for i, t := range targets {
-		if t.rps > 0 && !(c.unknown && t.project == "alpha") {
+		active := t.rps > 0
+		if c.requests > 0 {
+			active = i < c.requests
+		} // A single request needs only Alpha.
+		if active && !(c.unknown && t.project == "alpha") {
 			code, err := seed(client, t.base, t.project)
 			if err != nil {
 				return nil, err
@@ -192,25 +196,40 @@ func drive(c settings, client *http.Client, raw io.Writer, demo bool) (*driveRep
 	report := &driveReport{ID: c.id, Start: start.UTC(), End: end.UTC(), Results: make(map[string]*totals)}
 	var workers sync.WaitGroup
 	events := make(chan observation, 128)
-	for _, t := range targets {
+	send := func(t target, seq int, slot time.Time) observation {
+		code, want := c.route(t.project, t.code, seq, slot.Sub(start), demo)
+		o := observation{Kind: "redirect", Run: c.id, Project: t.project, Scheduled: slot.UTC(), Expected: want}
+		return redirect(client, t.base, code, seq, o)
+	}
+	if c.requests > 0 {
+		// A single clock gives the requested total even for odd rates and counts.
+		// Each project has its own request sequence, just like the verified demo.
 		workers.Go(func() {
-			var sampled map[int]bool
-			if c.sample {
-				sampled = sampleIDs(c.seed, int(c.duration/time.Second), t.rps)
-			}
-			slots := make(chan struct{}, 2)
-			schedule(start, c.duration, t.rps, func(n int, slot time.Time) {
-				code, want := c.route(t.project, t.code, n, slot.Sub(start), demo)
-				o := observation{Kind: "redirect", Run: c.id, Project: t.project, Scheduled: slot.UTC(), Expected: want}
-				o = redirect(client, t.base, code, n, o)
-				if sampled[n-1] {
-					// Start the clock at redirect dispatch, including the redirect itself.
-					probe := poll(c, client, slots, t.project, "shortener", o.Event, o.Time)
-					o.Visibility = &probe
-				}
-				events <- o
+			schedule(start, c.duration, c.rps, func(n int, slot time.Time) {
+				t := targets[(n-1)%len(targets)]
+				seq := (n + 1) / 2
+				events <- send(t, seq, slot)
 			})
 		})
+	} else {
+		for _, t := range targets {
+			workers.Go(func() {
+				var sampled map[int]bool
+				if c.sample {
+					sampled = sampleIDs(c.seed, int(c.duration/time.Second), t.rps)
+				}
+				slots := make(chan struct{}, 2)
+				schedule(start, c.duration, t.rps, func(n int, slot time.Time) {
+					o := send(t, n, slot)
+					if sampled[n-1] {
+						// Start the clock at redirect dispatch, including the redirect itself.
+						probe := poll(c, client, slots, t.project, "shortener", o.Event, o.Time)
+						o.Visibility = &probe
+					}
+					events <- o
+				})
+			})
+		}
 	}
 	if c.search > 0 || demo {
 		workers.Go(func() {

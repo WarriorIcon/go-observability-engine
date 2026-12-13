@@ -44,6 +44,8 @@ A separate counter path preserves the error fraction when logs fail. Time-range 
 
 **Updated 13 December 2026.** Query 5xx examples, heartbeat and metrics concurrently under a one-second deadline. Preserve each successful result. A fresh heartbeat confirms one delivery and cannot establish completeness.
 
+**Updated 14 December 2026.** Bound the age of new high-volume ClickHouse diagnostic logs to one day and disable unused stack and processor profiling. Keep the query and part logs for insert and merge measurements. This gives up historical profiling detail and leaves existing diagnostic tables untouched. See the [retention procedure](runbook.md#disk-use-and-retention).
+
 **Trade-off.** Two systems have different freshness signals. Each report can issue two concurrent ClickHouse queries, increasing peak read concurrency.
 
 **Revisit when** measured cost or missed query targets justify changing the storage layout or consolidating it.
@@ -53,6 +55,8 @@ A separate counter path preserves the error fraction when logs fail. Time-range 
 Use shared Go logic over bounded queries so HTML and JSON report the same evidence. Use private demo accounts. Defer a separate TypeScript client, GraphQL edge and gRPC boundary until a consumer needs them.
 
 **Updated 13 December 2026.** A live report alone hides recovered incidents. A separate [VictoriaMetrics range query](../internal/victoriametrics/history.go) locates completed minutes with observed 5xx responses over 24 hours. The browser checks history about once a minute while active. Selecting a minute runs the standard report with full evidence checks. History can fail independently of the live report. A logged 5xx can fall between counter scrapes, so the dashboard identifies that evidence separately and computes the rate only from counters.
+
+**Updated 14 December 2026.** Keep the five-second browser refresh and the ten-second delay for the reported minute. Changing the delay alone leaves query frequency unchanged. The [paired window comparison](results.md#why-the-live-view-looks-ten-seconds-back) found less stable probe timestamps at a five-second delay.
 
 **Trade-off.** The team owns authorization and presentation. Basic authentication and trusted inputs apply only to the isolated demo.
 

@@ -24,6 +24,7 @@ type settings struct {
 	alice, ben                   string
 	duration                     time.Duration
 	rps, betaRPS, fault, search  int
+	requests                     int
 	unknown, allowErrors, sample bool
 	seed                         int64
 }
@@ -39,8 +40,8 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) == 0 || !slices.Contains([]string{"demo", "drive", "bench"}, args[0]) {
-		return errors.New("usage: traffic {demo|drive|bench} [-h]")
+	if len(args) == 0 || !slices.Contains([]string{"demo", "drive", "bench", "load"}, args[0]) {
+		return errors.New("usage: traffic {demo|drive|bench|load} [-h]")
 	}
 	mode := args[0]
 	c := settings{
@@ -56,7 +57,12 @@ func run(args []string) error {
 	flags := flag.NewFlagSet(mode, flag.ContinueOnError)
 	flags.StringVar(&c.id, "run-id", fmt.Sprintf("%s-%d", mode, time.Now().UnixNano()), "unique run identifier")
 	flags.StringVar(&c.dir, "reports", "/reports", "local evidence directory")
+	var count string
 	switch mode {
+	case "load":
+		flags.StringVar(&count, "requests", "", "total redirects shared across both projects, defaults to one minute")
+		flags.IntVar(&c.rps, "rps", 100, "combined redirects/s across both projects")
+		flags.IntVar(&c.fault, "fault-every", 5, "fail every Nth Alpha attempt, zero disables")
 	case "drive":
 		flags.BoolVar(&c.sample, "sample-delivery", false, "probe two redirect IDs per project per second for visibility")
 		flags.Int64Var(&c.seed, "seed", 1, "repeatable sample selection")
@@ -77,6 +83,11 @@ func run(args []string) error {
 	}
 	if flags.NArg() != 0 || !regexp.MustCompile(`^[A-Za-z0-9-]{1,48}$`).MatchString(c.id) {
 		return errors.New("expected only flags and a run ID of 1–48 letters, digits or hyphens")
+	}
+	if mode == "load" {
+		if err := c.planLoad(count); err != nil {
+			return err
+		}
 	}
 	if c.duration <= 0 || c.duration > time.Hour || c.rps < 0 || c.rps > 10000 ||
 		c.betaRPS < 0 || c.betaRPS > 1000 || c.fault < 0 || c.search < 0 || c.search > 100 ||
@@ -106,14 +117,22 @@ func run(args []string) error {
 	fmt.Printf("Running %s, writing %s.ndjson\n", c.id, base)
 	if mode == "bench" {
 		report, err := benchmark(c, client, raw)
-		return errors.Join(err, raw.Close(), writeReport(base, report))
+		return errors.Join(err, raw.Close(), writeReport(base, report, os.Stdout))
+	}
+	var output io.Writer = os.Stdout
+	if mode == "load" {
+		c.describeLoad()
+		output = io.Discard // Keep the JSON report in the private report directory.
 	}
 	report, err := drive(c, client, raw, mode == "demo")
-	return errors.Join(err, raw.Close(), writeReport(base, report))
+	if mode == "load" {
+		err = errors.Join(err, report.summarizeLoad(c.requests))
+	}
+	return errors.Join(err, raw.Close(), writeReport(base, report, output))
 }
 
 // A setup failure has no report. Keep a partial report if a run failed later.
-func writeReport[T driveReport | benchReport](base string, report *T) error {
+func writeReport[T driveReport | benchReport](base string, report *T, output io.Writer) error {
 	if report == nil {
 		return nil
 	}
@@ -121,7 +140,7 @@ func writeReport[T driveReport | benchReport](base string, report *T) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(string(data))
+	fmt.Fprintln(output, string(data))
 	return os.WriteFile(base+".json", append(data, '\n'), 0600)
 }
 

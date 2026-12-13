@@ -12,15 +12,51 @@
 
 A [managed VM group](https://docs.cloud.google.com/compute/docs/instance-groups) fits fixed hosts with custom agents. Revisit [GKE](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/autopilot-overview) for an existing Kubernetes platform or a specific scheduling requirement. Neither choice removes the need to test telemetry during replica changes.
 
-## Proposed regional architecture
+## What changes between Compose and Google Cloud?
 
-| Path | Proposed components | Operating decision |
-| --- | --- | --- |
-| HTTP | HTTPS load balancer → separate Cloud Run services for the incident API and demo shorteners | Deploy immutable image digests, honor `PORT`, [restrict ingress](https://docs.cloud.google.com/run/docs/securing/ingress) and keep metrics private. Disable fault injection outside staging. [Liveness](https://docs.cloud.google.com/run/docs/configuring/healthchecks) checks the process so a storage failure can still yield a partial report. |
-| Application data | Shorteners → [regional HA Cloud SQL for PostgreSQL](https://docs.cloud.google.com/sql/docs/postgres/high-availability) | Link mappings belong to the customer workloads. [Separate databases on one instance](https://docs.cloud.google.com/sql/docs/postgres/create-manage-databases) share a failure domain. Use separate instances for the independent outage trial. Cap connection pools across maximum replicas and overlapping revisions. Test reconnection and restore. |
-| Access logs | Vector → Pub/Sub → Go pull subscribers in a Cloud Run worker pool → [ClickHouse Cloud](https://clickhouse.com/docs/cloud/reference/supported-regions) | Select a supported region and a deployment with multiple zones. Buffer store outages only where replay justifies the added cost. |
-| Metrics | Per-instance collection and independent PostgreSQL probes → Managed Service for Prometheus | Assign one active probe owner per database outside the request-serving instances. Compare a [new reader](https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/query-api-ui) with VictoriaMetrics before switching. |
-| Operations | Cloud Logging, Cloud Monitoring and an [external uptime check](https://docs.cloud.google.com/monitoring/uptime-checks) | Alert on failed synthetic requests, stale probes, partial responses, rejected events, backlog age and query latency. Keep the alert path independent of the customer dashboard. |
+Today the Go senders live inside the two apps. They post to one Vector container, which batches inserts directly into ClickHouse. Both queues use memory. There is no durable broker or separate consumer fleet. VictoriaMetrics scrapes the apps and Vector's database probes. The Go API **reads** both stores when a customer asks a question.
+
+```mermaid
+flowchart TD
+    P[(Cloud SQL)] -->|Link data| A[Shortener instances]
+    P -->|Check results| D[Independent database probes]
+    A -->|Log events| V[Vector per instance]
+    V -->|Publish| B[Pub/Sub]
+    B -->|Pull messages| W[Go ingestion workers]
+    W -->|Batch inserts| L[(ClickHouse Cloud)]
+    A -->|Per-instance counters| M[(Managed Service for Prometheus)]
+    D -->|Probe results| M
+    L -->|5xx examples and heartbeat| Q[Go incident API replicas]
+    M -->|Counts and checks| Q
+    Q -->|Authorized report| U[Customer dashboard or JSON]
+    M -->|Evaluate rules| F[Operations alerts]
+```
+
+Arrows show data flow. The shorteners look up links in Cloud SQL. Independent probes check Cloud SQL even when no apps are sending requests. Arrows into the API show query results. The API checks membership before querying. Increasing API replicas serves more readers. Increasing ingestion workers drains more messages until storage becomes the bottleneck.
+
+### Where the processes run
+
+- **Cloud Run services** handle HTTPS behind a load balancer. Deploy immutable images, honor `PORT`, [restrict ingress](https://docs.cloud.google.com/run/docs/securing/ingress) and disable fault injection. [Liveness](https://docs.cloud.google.com/run/docs/configuring/healthchecks) checks the process so a store outage can still yield a partial report.
+- **Collectors** run near the source. [Running Vector as a sidecar](https://docs.cloud.google.com/run/docs/container-contract) ties its lifetime to the Cloud Run app instance. On persistent VMs, one agent can serve a host. Keep one independent probe owner per database so probes continue when app instances scale to zero.
+- **Go workers** run continuously in a [Cloud Run worker pool](https://docs.cloud.google.com/run/docs/overview/what-is-cloud-run). They share a [pull subscription](https://docs.cloud.google.com/pubsub/docs/pull) and combine small publications into larger inserts. Start with an explicit instance count. Keep platform alerts, logs and [external uptime checks](https://docs.cloud.google.com/monitoring/uptime-checks) independent of the dashboard.
+
+### What scales in storage?
+
+| Store | Scaling decision |
+| --- | --- |
+| Customer links | [Cloud SQL HA](https://docs.cloud.google.com/sql/docs/postgres/high-availability) supplies a standby for failover. [Read replicas](https://docs.cloud.google.com/sql/docs/postgres/replication) offload reads. Neither spreads writes across primaries. Cap connections across revisions. Separate databases on one instance share outages. Test independent failures on separate instances. |
+| Access logs | A shard holds part of a dataset. In a traditional cluster, replicas copy a shard for redundancy. For the managed route, [ClickHouse Cloud on GCP](https://clickhouse.com/docs/cloud/reference/supported-regions) can run multiple compute replicas over [shared storage](https://clickhouse.com/docs/cloud/reference/shared-merge-tree) without manual sharding. Confirm regional availability, zone redundancy and insert capacity. |
+| Counters and probes | A [VictoriaMetrics cluster](https://docs.victoriametrics.com/cluster-victoriametrics/) separates writes (`vminsert`), storage (`vmstorage`) and reads (`vmselect`). Switch to Managed Service for Prometheus only if the [replacement reader](https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/query-api-ui) passes the checks below. |
+
+## Proving a scale design on a small host
+
+**Define the unit.** A million events/s at 1 KiB each is 1.024 GB/s, or 88.47 TB/day before compression or replication. One request can create several events. One broker publish or database insert can also carry many events. Measure each rate separately.
+
+1. **Find a limit.** Use [`make delivery`](results.md#redirect-delivery-under-load) for the real sender path. Increase Alpha load, keep Beta stable and compare rejected IDs, visible IDs and Beta query latency. `make bench` also measures synthetic traffic entering Vector directly.
+2. **Break the path.** Use `make recovery` to pause storage. Check queue age, new redirects and missing IDs after recovery. This measures current best-effort behavior.
+3. **Test the proposed buffer in staging.** Stop the workers for 60 seconds at 100 published events/s. Expect 6,000 queued. Restore workers at 300 events/s with arrivals continuing. Net drain is 200/s, so expect roughly 30 seconds to catch up. Repeat with one worker down and test redelivery. Reconcile by tenant and event ID.
+
+For a larger trial, divide required ingest including recovery by measured sustained throughput per worker, round up and allow for failures. Retest with more workers. Verify broker quotas, bandwidth, merges, query latency and cost under load before claiming capacity.
 
 ## Four conditions for migration
 
@@ -40,7 +76,7 @@ The [local gate](../internal/httpapi/server.go) admits four concurrent requests 
 
 ### 3. Account for loss before publication
 
-The Go sender and Vector sidecar can hold events in memory after a redirect completes. Use [instance-based CPU](https://docs.cloud.google.com/run/docs/configuring/billing-settings) for background work and test flush order within the [shutdown grace period](https://docs.cloud.google.com/run/docs/container-contract#shutdown). Send one request, go idle and check the event ID. Repeat during termination and a broker outage. Count rejected, unpublished and uncertain IDs separately.
+The Go sender and Vector sidecar can hold events in memory after a redirect completes. Use [instance-based CPU](https://docs.cloud.google.com/run/docs/configuring/billing-settings) for background work and test flush order within the [ten-second shutdown grace period](https://docs.cloud.google.com/run/docs/container-contract#shutdown). Send one request, go idle and check the event ID. Repeat during termination and a broker outage. Count rejected, unpublished and uncertain IDs separately.
 
 Keep access logs best effort under [ADR 04](decisions.md). A successful [Vector publication](https://vector.dev/docs/reference/configuration/sinks/gcp_pubsub/) starts broker protection. If every successful request must survive a crash, require a durable handoff before returning success and remeasure redirect latency.
 
@@ -48,7 +84,7 @@ Keep access logs best effort under [ADR 04](decisions.md). A successful [Vector 
 
 [Pub/Sub can redeliver](https://docs.cloud.google.com/pubsub/docs/subscription-overview). Preserve the original timestamp and event ID. Acknowledge only after ClickHouse confirms the batch. Kill a subscriber after the insert and before acknowledgment. Count physical duplicates and verify one logical result per tenant and event ID. Configure [replay retention](https://docs.cloud.google.com/pubsub/docs/replay-overview) and [dead-letter handling](https://docs.cloud.google.com/pubsub/docs/dead-letter-topics).
 
-Set a worker count explicitly. Add [backlog-based scaling](https://docs.cloud.google.com/run/docs/configuring/workerpools/crema-autoscaling) only within tested sink limits. At 1,000 events/s, a ten-minute outage leaves 600,000 events. Draining in five minutes needs 2,000 extra events/s plus the ongoing 1,000. Prove at least **3,000 events/s sustained through ClickHouse** with customer queries running. Measure events separately from batch inserts.
+Configure [backlog-based scaling](https://docs.cloud.google.com/run/docs/configuring/workerpools/crema-autoscaling) only within tested sink limits. At 1,000 events/s, a ten-minute outage leaves 600,000 events. To recover in five minutes, prove at least **3,000 events/s sustained through ClickHouse** while serving customer queries.
 
 ## Release decision
 

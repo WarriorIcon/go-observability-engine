@@ -61,6 +61,24 @@ start_local() {
   echo "  make links shows these URLs again. make down stops the stack and keeps its data."
 }
 
+# Command-line Make variables arrive as environment values. Keep each as one argument.
+custom_traffic() {
+  local key
+  local -a args=()
+  for key in REQUESTS RPS FAULT_EVERY; do
+    if [[ -v "$key" && ! ${!key} =~ ^(0|[1-9][0-9]*)$ ]]; then
+      echo "Use whole numbers without commas, e.g. make traffic REQUESTS=100000 RPS=200." >&2
+      return 2
+    fi
+  done
+  if [[ -v REQUESTS ]]; then args+=(-requests "$REQUESTS"); fi
+  if [[ -v RPS ]]; then args+=(-rps "$RPS"); fi
+  if [[ -v FAULT_EVERY ]]; then args+=(-fault-every "$FAULT_EVERY"); fi
+  echo "Custom run. Dashboards may still be collecting the first minute."
+  traffic load "${args[@]}" || return 1
+  echo "Client results only. Use make delivery for an isolated log delivery check."
+}
+
 run_traffic() {
   local running required service id
   running=$(dc ps --services --status running)
@@ -77,6 +95,10 @@ run_traffic() {
       return 1
     fi
   done
+  if [[ ${action:-traffic} == traffic && ( -v REQUESTS || -v RPS || -v FAULT_EVERY ) ]]; then
+    custom_traffic
+    return
+  fi
   echo "Checking both dashboards. A new stack needs about 85 seconds of observations."
   verify Ready
   id="demo-$(date -u +%Y%m%d-%H%M%S)"

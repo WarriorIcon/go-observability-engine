@@ -12,6 +12,17 @@ The operator queried the full run by project and event ID after traffic stopped.
 
 The healthy Beta incident API returned 100 complete responses at two per second with a p95 of **10.63 ms**, below the 500 ms target. The authorization checks separately used colliding event IDs, a deliberately wrong source label and duplicated writes. Alice received a 403 for Beta. The read path returned one logical event for each authorized project.
 
+### Why the live view looks ten seconds back
+
+**14 December 2026 · local trial `lowrate` on `d581777`.** A disposable copy permitted five-second-old replay windows. Each shortener received four attempts/s, and every fifth Alpha attempt failed. We queried the same 50 overlapping windows at ages 5, 10 and 20 seconds, using 25 one-minute windows per project with end times one second apart.
+
+| Window age | Complete reports | PostgreSQL observation timestamps that differed from the 20 s reread | Median API latency |
+| --- | ---: | ---: | ---: |
+| 5 s | 50/50 | 13 | 3.85 ms |
+| 10 s | 50/50 | 0 | 3.84 ms |
+
+Counts, example IDs, counter sample times and log heartbeats matched the later read at both ages. Database verdict changes were not measured. Each probe and its subsequent scrape run on separate five-second cycles. Keep the ten-second delay while refreshing every five seconds. This short, low-load comparison tests consistency, with overlapping windows and no outage. It cannot establish an optimal delay for other loads.
+
 ## Redirect delivery under load
 
 **13 December 2026 · `make delivery` · `bench-20261213T124439-237660`.** For each row, Alpha offered 100 redirects/s for 60 seconds. Beta offered 10 redirects/s and two authenticated searches/s. Beta stored all 600 IDs every time. **At 500 ms, Alpha rejected almost 60% of its access logs even though redirects and Beta searches stayed fast.** The shorter timer let the same Go senders keep up.

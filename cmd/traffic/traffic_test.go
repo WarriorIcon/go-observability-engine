@@ -45,7 +45,7 @@ func TestSetupFailureLeavesNoReport(t *testing.T) {
 	if err == nil || d != nil {
 		t.Fatalf("drive setup returned report %v, error %v", d, err)
 	}
-	if err := writeReport(filepath.Join(dir, "drive"), d); err != nil {
+	if err := writeReport(filepath.Join(dir, "drive"), d, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 
@@ -56,7 +56,7 @@ func TestSetupFailureLeavesNoReport(t *testing.T) {
 	if err == nil || b != nil {
 		t.Fatalf("bench setup returned report %v, error %v", b, err)
 	}
-	if err := writeReport(filepath.Join(dir, "bench"), b); err != nil {
+	if err := writeReport(filepath.Join(dir, "bench"), b, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"drive.json", "bench.json"} {

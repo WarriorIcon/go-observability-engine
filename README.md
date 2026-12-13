@@ -1,16 +1,43 @@
 # Go Observability Engine
 
-This Go observability engine helps customers investigate failed redirects. Its API checks project access, then combines 5xx log entries from **ClickHouse** with HTTP counters and PostgreSQL probe results from **VictoriaMetrics**. **Vector** ships the logs and runs the database probes. If one query fails, the dashboard and JSON report keep the evidence that arrived.
+This Go observability engine lets customers search their logs, watch live HTTP error rates and replay an incident. Its API brings failed requests and PostgreSQL health checks into the same one-minute window so customers can see whether their database was reachable when errors spiked. If one query fails, the report identifies the missing evidence and keeps the results that arrived.
 
 [Architecture](docs/architecture.md) · [Measured results](docs/results.md) · [Runbook](docs/runbook.md) · [Design decisions](docs/decisions.md) · [Contributing](CONTRIBUTING.md)
 
+Alpha and Beta simulate two customers of a hosting platform. Each runs a URL shortener with its own PostgreSQL database. Run `make up` to explore both apps, then `make traffic` to see Alpha return HTTP 503 while its database stays reachable and Beta keeps serving redirects.
+
 ![Alpha incident with 111 sampled errors in 600 redirect attempts, previous error minutes and a passing PostgreSQL probe](docs/incident.png)
 
-**One incident, three measurements.** The client saw **120** failures in a minute. Five-second counter samples captured **111** in that window. After the full run, the verifier found all **3,000** access logs across both projects by ID. [Why the counts differ](docs/results.md#why-two-correct-answers-can-differ).
+## How the data flows
+
+```mermaid
+flowchart TD
+    P[(PostgreSQL per project)] -->|Link data| S[Go URL shorteners]
+    P -->|Database check results| V[Vector]
+    S -->|Access logs| V
+    V -->|Batched logs| C[(ClickHouse)]
+    V -->|Probe results| M[(VictoriaMetrics)]
+    S -->|HTTP counters| M
+    C -->|5xx logs and heartbeat| A[Go incident API]
+    M -->|Counts and database health| A
+    A --> D[Customer dashboard and JSON]
+    M --> G[Internal Grafana]
+```
+
+Follow one Alpha redirect that returns **HTTP 503**. The arrows show where the data goes.
+
+1. **The Go shortener** increments its 5xx counter, then tries to queue a log with the request ID, status and reason. If the queue is full, the counter still goes up. This demo instruments redirect attempts. Errors from creating a short link are outside these counters.
+2. **Vector**, the log shipper, labels logs by project and delivers them to ClickHouse in batches. Separately, it checks whether each PostgreSQL database answers a query.
+3. **ClickHouse** stores the individual log records. You can look up which request failed and why. A heartbeat travels the same route to show when a log last got through.
+4. **VictoriaMetrics**, the time-series database, reads counters from the apps and database check results from Vector every five seconds. When the 5xx counter rises from 40 to 41, we know one more request failed. The counter carries no request IDs.
+5. **The Go API** checks project access, reads the metrics and looks up 5xx examples and the latest heartbeat in ClickHouse. It serves the same minute as a customer dashboard and a JSON report.
+6. **Grafana** reads VictoriaMetrics directly. Infrastructure engineers compare both projects and watch for queues filling or logs being rejected.
+
+**How do we know if a log was lost?** After `make traffic`, a separate [Go verifier](integration/demo_test.go) matches the client's expected event IDs against ClickHouse rows for each project and run. It checks for missing IDs and extra copies. `make delivery` also checks the [sender's records](integration/delivery_bench_test.go) to identify queue rejections.
+
+In the run pictured above, the client saw **120** failures. The sampled counters showed **111** within the selected minute. The verifier found all **3,000** expected access logs across the full run. [Why the counts differ](docs/results.md#why-two-correct-answers-can-differ).
 
 ## Start locally
-
-Alpha and Beta simulate two customers of a platform as a service. Each runs a URL shortener with its own PostgreSQL database. Both use the same observability engine. Run `make up` to explore both apps, then `make traffic` to cause a one-minute incident in Alpha while Beta keeps working.
 
 You need Bash, Make and Docker with Compose v2 or newer. On Windows, start Docker Desktop and enable WSL integration for Ubuntu. Docker builds the Go programs. No cloud account is required.
 
@@ -46,23 +73,17 @@ make traffic
 
 Use `make status` to check containers and `make down` to stop everything while keeping the data. Keep the demo on a trusted machine. The browser ports bind to loopback.
 
-## How the data flows
+## Choose your own traffic volume
 
-```mermaid
-flowchart TD
-    S[Go URL shorteners] -->|Link lookups| P[(PostgreSQL per project)]
-    S -->|Access logs| V[Vector]
-    V -->|Probes| P
-    V -->|Batched logs| C[(ClickHouse)]
-    S -->|HTTP counters| M[(VictoriaMetrics)]
-    V -->|Probe results| M
-    C -->|5xx examples and heartbeat| A[Go incident API]
-    M -->|Counts and probes| A
-    A --> D[Customer dashboard and JSON]
-    M --> G[Internal Grafana]
+Run one command at a time after `make up`. `REQUESTS` sets the total redirect attempts. `RPS` sets the target requests per second **across both apps combined**.
+
+```bash
+make traffic REQUESTS=600                # 600 attempts at 100/s, about 6 seconds
+make traffic REQUESTS=100000 RPS=200     # 50,000 per project, about 8 min 20 s
+make traffic RPS=100 FAULT_EVERY=0       # 60 seconds without injected errors
 ```
 
-Customers can revisit completed minutes with sampled errors for 24 hours. Infrastructure engineers use Grafana to compare both projects and investigate delivery delays. A fresh log heartbeat shows that the pipeline is moving. Run `make delivery` to [match individual event IDs](docs/results.md#redirect-delivery-under-load) and see when the sender starts dropping logs under load.
+Custom runs start immediately and alternate Alpha and Beta, starting with Alpha. Every fifth Alpha attempt fails throughout the run unless you set `FAULT_EVERY`. The terminal summarizes the responses. A new dashboard may still be warming up. Use plain `make traffic` for the verified incident and replay links, or `make delivery` for [isolated log delivery tests](docs/results.md#redirect-delivery-under-load).
 
 ## Google Cloud proposal
 

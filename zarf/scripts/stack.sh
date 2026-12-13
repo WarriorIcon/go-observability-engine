@@ -60,10 +60,12 @@ case "$action" in
     verify ColdStart
     start_observability
     verify Ready
+    verify Retention
     verify Controls
     verify LoggingResumed
     verify Smoke
     traffic drive -duration 3s -fault-every 5
+    traffic load -requests 11 -rps 50 -fault-every 5
     permissions=$(dc exec -T postgres-alpha psql -U postgres -d shortener -Atqc "SELECT has_table_privilege('probe','links','SELECT')")
     [[ $permissions == f ]]
     : > "$lab_dir/reports/seeded"

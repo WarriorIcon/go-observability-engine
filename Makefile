@@ -6,7 +6,9 @@ commands := up traffic down links credentials status unit test smoke recovery be
 
 help:
 	@echo "make up           Start both shorteners, incident dashboards and Grafana"
-	@echo "make traffic      Simulate an Alpha incident and compare Beta"
+	@echo "make traffic      Run a verified Alpha incident and compare Beta"
+	@echo "  make traffic REQUESTS=600 RPS=100   Custom total and rate across both apps"
+	@echo "  make traffic RPS=200 FAULT_EVERY=0  One minute without injected errors"
 	@echo "make down         Stop the local stack and keep its data"
 	@echo "Inspect           make links | credentials | status"
 	@echo "Verify            make unit | test | smoke | recovery"
