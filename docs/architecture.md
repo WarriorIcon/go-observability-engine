@@ -9,6 +9,10 @@ The [recorded incident](results.md) shows 111 server errors and a passing Postgr
 3. The controlled failure branch returns 503 with reason `test_fault` **before the lookup**. A failed database operation also returns 503, with reason `db_lookup_failed`. The reason tells the operator which path to investigate.
 4. The handler writes the status and calls [Sender.Access](../internal/telemetry/events.go). The counter increments before the sender tries to queue a log. A slow collector can cost log entries while the counter keeps advancing.
 
+## What has to be running?
+
+Each [shortener](../zarf/compose/compose.yaml) waits for its own PostgreSQL database. The [launcher](../zarf/scripts/common.sh) checks both shorteners before starting the monitoring services. Vector waits for ClickHouse. If either is offline, redirects can still work, but some logs may never arrive. During planned shutdown the shorteners stop first so their senders can drain while Vector is still available.
+
 ## Three observations of one minute
 
 | Question | Data path | What can go wrong |
@@ -34,19 +38,22 @@ sequenceDiagram
     par Counters and database probe
         S->>VM: Check coverage and read samples
         VM-->>S: Observations or error
-    and Error examples and heartbeat
-        S->>CH: Query this project and time range
-        CH-->>S: Events and last heartbeat or error
+    and Error examples
+        S->>CH: Read up to ten distinct 5xx events
+        CH-->>S: Examples or error
+    and Log heartbeat
+        S->>CH: Find the latest heartbeat
+        CH-->>S: Timestamp, missing or error
     end
     S-->>API: Report with freshness and missing fields
     API-->>User: Render HTML or encode JSON
 ```
 
-[logapi](../cmd/logapi/main.go) connects the HTTP handlers to both readers. [Authorization](../internal/access/access.go) happens before a store call. [The handler](../internal/httpapi/server.go) limits concurrency per project. [The incident service](../internal/incident/incident.go) selects a 60-second window ending ten seconds behind real time for a live request. Both readers get independent one-second deadlines. A replay uses the supplied end time and measures freshness against that instant.
+[logapi](../cmd/logapi/main.go) connects the HTTP handlers to both readers. [Authorization](../internal/access/access.go) happens before a store call. [The handler](../internal/httpapi/server.go) limits concurrency per project. [The incident service](../internal/incident/incident.go) selects a 60-second window ending ten seconds behind real time for a live request. The VictoriaMetrics read and both ClickHouse queries run concurrently under one shared one-second deadline. Each retains any usable result. A replay measures freshness against the supplied end time.
 
-The [ClickHouse reader](../internal/clickhouse/reader.go) selects one logical copy per project and event ID. [The dashboard](../internal/dashboard/render.go) renders the same report as the JSON endpoint. Grafana reads VictoriaMetrics independently for cross-project operations.
+The [ClickHouse reader](../internal/clickhouse/reader.go) selects one logical copy per project and event ID. An error can occur after the final counter scrape but before the minute ends. The [dashboard](../internal/dashboard/render.go) calls out that logged failure and keeps the sampled rate unchanged. Grafana reads VictoriaMetrics separately for cross-project operations.
 
-The [live page](../internal/dashboard/live.js) refreshes every five seconds and pauses while an example or the time selector is open. Pinning the minute fixes the end time for subsequent reads. A second authenticated request to `GET /v1/projects/{project}/error-minutes` asks VictoriaMetrics for completed UTC minutes with sampled 5xx increases. It runs on page load and about once a minute while active. A single range query covers up to 1,440 minutes. Opening a result runs the usual report, including both stores and the full counter checks. One failure episode can span several clock minutes. Missing samples can hide an episode. This index supplies replay links and does not evaluate alert rules.
+The [live page](../internal/dashboard/live.js) refreshes every five seconds and pauses while an example or the time selector is open. Pinning fixes the end time. Late logs can still change the results. A second authenticated request to `GET /v1/projects/{project}/error-minutes` asks VictoriaMetrics for completed UTC minutes with sampled 5xx increases. It runs on page load and about once a minute while active. A single range query covers up to 1,440 minutes. The API omits links already outside the 24-hour replay window. Opening a result runs the usual report, including both stores and the full counter checks. One failure episode can span several clock minutes. Missing samples can hide an episode. This index supplies replay links and does not evaluate alert rules.
 
 | Evidence | Result |
 | --- | --- |
@@ -54,8 +61,10 @@ The [live page](../internal/dashboard/live.js) refreshes every five seconds and 
 | Missing counter coverage | Total and error fraction are null |
 | Fresh probe reporting failure | Database state `failed` |
 | Missing or expired probe | Database state `unknown` |
-| Logs unavailable, counters current | Partial 200, examples null |
-| Neither reader supplies usable evidence | 503 |
+| Heartbeat read failed, examples available | Partial 200, examples retained, `logs.state` is `unavailable` |
+| Example query failed, heartbeat current | Partial 200, `logs.examples` is null with `logs.examples_reason` |
+| Example query succeeded without matches | `logs.examples` is `[]` even if the heartbeat is stale |
+| No usable counters, probe result, fresh heartbeat or 5xx example | 503 with the report explaining the gaps |
 
 ## Reproduce a claim
 

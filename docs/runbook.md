@@ -4,11 +4,17 @@ Run commands from the repository root in Bash. The scripts choose the Compose fi
 
 ## Check the demo
 
-`make up` builds the Go image, starts the nine services and prints the [browser links](../README.md#start-locally). The local launcher adds [local.yaml](../zarf/compose/local.yaml) and enables the Grafana profile. It prints passwords only in an interactive terminal outside CI. Use `SHOW_PASSWORDS=0 make up` to suppress password output for that invocation. It leaves authentication and existing terminal scrollback unchanged. Use `make links` to see just the URLs.
+`make up` builds the Go image and prints [shortener links](../README.md#start-locally) once both apps pass their database checks. Dashboard and API links follow when the five monitoring services start.
 
-Open a shortener, create a link to `https://www.google.com/` and follow it. Only the redirect increments the request counter. At startup the first full metrics window takes about 85 seconds. After that, allow roughly 15 seconds for a new redirect to appear, including the live delay. The visible dashboard refreshes automatically every five seconds. Ports 18084 and 18085 publish the two browser handlers. Internal metrics and synthetic fault injection stay on the Compose network.
+If monitoring fails to start, `make up` returns an error and leaves the shorteners running. Redirects can succeed without a stored log. Check `make status`, fix the failed service and retry `make up`.
 
-Run `make traffic` once per incident. The command waits for coverage, runs the workload, verifies both projects and prints links to the same minute for Alpha and Beta. Avoid extra manual requests during measured runs. The project dashboard also lists completed UTC minutes with 5xx responses from the last 24 hours. A **Pin this minute** link preserves the exact end time for later investigation. Use **Back to live** to resume. A missing history entry may indicate a gap in metrics. The replay links printed after the run cover the entire injected fault even when it straddles a clock boundary.
+The [launcher](../zarf/scripts/local.sh) prints passwords only in interactive terminals outside CI. `SHOW_PASSWORDS=0 make up` hides passwords for that run. Authentication and terminal scrollback stay unchanged. Use `make links` for URLs alone.
+
+Create a link to `https://www.google.com/` and follow it. Only the redirect increments the counter. The first full window takes about 85 seconds. Allow roughly 15 seconds for later redirects. The [browser ports](../zarf/compose/local.yaml) expose neither metrics nor fault injection.
+
+`make traffic` waits for coverage, runs one incident and verifies both projects. Avoid manual requests during the run. Its replay links span the entire fault, even across a clock boundary.
+
+The live page refreshes every five seconds. Open a log to pause or choose **Pin this minute** to freeze the window. **Back to live** resumes updates. A network failure leaves the previous report visible with a warning. History lists sampled 5xx minutes over 24 hours. Gaps can hide failures.
 
 In Grafana, compare the two shortener error panels with **Waiting events**. A brief queue spike that drains shows events waiting for delivery. Watch for growing queue age, persistent backlog or rejections. A 503 can be delivered successfully as a log event while the database probe remains healthy. Widen the Grafana time range to see an older run. No notification rules are configured.
 
@@ -23,7 +29,9 @@ curl -i -u alice 'http://127.0.0.1:18080/v1/projects/beta/logs?service=shortener
 
 Enter Alice’s generated password when curl prompts. Expect 200 once the stack has warmed and 403 for the second request. Use a separate private browser session to sign in as Ben. To inspect a deployment, use `/v1/projects/alpha/logs?service=shortener&deployment=blue`. To look up a single event, use `/v1/projects/alpha/logs/{event_id}?service=shortener`. Search and lookup default to the last 15 minutes. Supply RFC 3339 `start` and `end` for a past interval of at most 15 minutes. Incident history accepts an `end` between ten seconds and 24 hours ago.
 
-A known zero count has no denominator. A null total means missing coverage. An empty examples list means the search completed. Null examples mean the log read failed. A healthy probe reports successful statistics collection from Vector’s network position. It cannot verify that the application has a working connection or the right privileges.
+Read `partial` even after HTTP 200. A zero total has no error rate. A null total means the count is unknown. A 5xx in the logs can fall after the last scrape, so inspect the example even when the sampled rate is zero.
+
+`logs.state` describes heartbeat freshness. A separate query returns `logs.examples`. An empty list means no matches. A null result means the query failed. Check `logs.examples_reason`. A passing database probe verifies only Vector’s connection.
 
 | Symptom | First check | Next action |
 | --- | --- | --- |
@@ -58,11 +66,22 @@ SQL
 
 ## Reproduce and recover
 
-- `make test` uses **goobs-test** on 18081. It resets only the test volumes. It checks an idle minute, 404s, project denials, duplicate IDs, source labels, database privileges and a replacement shortener.
+- `make test` uses **goobs-test** on 18081 and resets only its own volumes. It verifies redirects without Vector, missing offline IDs, fresh logs after recovery and VM report permissions. Other checks cover idle traffic, 404s, project denials, duplicates, labels, privileges and shortener replacement.
 - `make recovery` uses **goobs-recovery** on 18082. It interrupts only this stack. Compare the probe failure with a failed exporter scrape. Inspect the metrics-only, logs-only and both-down captures. Check the sender ledger against client IDs and the stored ID set at 60 and 120 seconds after traffic ends. The longer pause is expected to overflow the application queue.
-- `make bench` uses **goobs-bench** on 18083. It resets only its own volumes between trials. Read the comparison JSON with its host record and measured trial files. Use the reported offered load, insert counts and all sampled IDs. A missing observation still counts against the visibility target.
-- `LAB_QUICK=1 make bench` and `LAB_QUICK=1 make recovery` shorten the measurement and drain intervals. Keep their results separate from full trials.
+- `make bench` compares two synthetic batch caps at Vector, then sends real redirects at 10 and 100 Alpha requests/s. The comparison JSON separates the synthetic decision from the two customer workloads.
+- `make delivery` measures the real redirect path at 500, 250 and 100 ms flush intervals in both orders. Short 10, 25, 50 and 200 requests/s checks explore overload. Both commands use **goobs-bench** on 18083 and reset its volumes. Run them separately, on a quiet host.
+- Prefix `make bench`, `make delivery` or `make recovery` with `LAB_QUICK=1` for a wiring check. Only full trials support a tuning decision.
 
-If an interrupted run leaves services behind, inspect the named project before cleanup. For example, `(source zarf/scripts/common.sh recovery; dc ps -a)`. To stop only that project, run `(source zarf/scripts/common.sh recovery; dc down)`. To stop the demo and Grafana while preserving the database volumes, use `make down`. To intentionally discard only the demo database volumes, run `make reset` and identify the project when prompted. Reports and settings remain on disk.
+### Interpret a delivery trial
+
+Read `.lab/bench/reports/<trial>-delivery.json` with the series host record. Command success means the measurements completed. Overload is intentional. Compare `full_trial` and `meets_targets` and check both projects.
+
+1. Confirm the scheduled requests ran in the window with expected responses. Inspect maximum dispatch delay for bursts. Beta search p95 must stay at or below 500 ms. The warmed searches must contain correctly scoped rows.
+2. Compare client IDs, sender outcomes and physical ClickHouse rows. Every access ID must arrive once, acknowledged, under the correct project and replica. Rejected, unknown, pending, duplicate or unexplained IDs fail the trial. The snapshot follows the final probe plus four seconds. A sender can still be waiting for its 35-second timeout. Recheck pending IDs before calling them lost.
+3. Two IDs per project per second are sampled. At least 95% per project must be searchable within two seconds of dispatch. A miss counts against the target. Compare insert and merge counts, active parts and ClickHouse CPU for similar delivered workloads. The [results](results.md#redirect-delivery-under-load) explain the measurement windows.
+
+To compare against the previous local setting, use `BATCH_SECONDS=0.5 make up` and repeat `make traffic`. Omit the override to restore the current default. Check for queue rejections after either change.
+
+If an interrupted run leaves services behind, inspect the named project before cleanup. For example, `(source zarf/scripts/common.sh recovery; dc ps -a)`. To stop only that project, run `(source zarf/scripts/common.sh recovery && stop_workload && dc down)`. For the demo, `make down` stops the shorteners first so queued events can drain, then shuts down monitoring and preserves the database volumes. To intentionally discard only the demo database volumes, run `make reset` and identify the project when prompted. Reports and settings remain on disk.
 
 Keep `.lab` private and archive or remove local run reports when you are finished. Log events expire by a 48-hour ClickHouse TTL and VictoriaMetrics uses seven-day retention. Cleanup is asynchronous. The run reports are separate files without an automatic expiry.

@@ -4,7 +4,7 @@ export ALPHA_WEB_PORT=18084 BETA_WEB_PORT=18085
 export GRAFANA_DASHBOARD_URL=http://127.0.0.1:13000/d/engine/engine
 compose_options=(-f zarf/compose/local.yaml --profile ops)
 
-show_links() {
+show_shorteners() {
   cat <<EOF
 
 Go Observability Engine
@@ -12,6 +12,11 @@ Go Observability Engine
   URL shorteners
     Alpha           http://127.0.0.1:$ALPHA_WEB_PORT/
     Beta            http://127.0.0.1:$BETA_WEB_PORT/
+EOF
+}
+
+show_observability() {
+  cat <<EOF
 
   Customer incident dashboards
     Alpha  (alice)  $base/projects/alpha/incident?service=shortener
@@ -28,10 +33,23 @@ Go Observability Engine
 EOF
 }
 
+show_links() {
+  show_shorteners
+  show_observability
+}
+
 start_local() {
-  build
-  start
-  show_links
+  build || return 1
+  start_workload || return 1
+  echo "Both URL shorteners passed their database readiness checks."
+  show_shorteners
+  if ! start_observability grafana; then
+    echo "Observability startup failed. The shorteners are running, but logs may be lost." >&2
+    echo "Check make status and retry make up before running make traffic." >&2
+    return 1
+  fi
+  echo "Observability services started. A full minute of data may still be collecting."
+  show_observability
   if [[ -t 1 && -z ${CI:-} && ${SHOW_PASSWORDS:-1} == 1 ]]; then
     echo
     credentials

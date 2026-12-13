@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/incident"
-	"go-observability-engine/internal/logsearch"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/logsearch"
 )
 
 func labCalls(t *testing.T) func(string, string, string, string, int) []byte {

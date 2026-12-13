@@ -106,17 +106,21 @@ func encodeBatch(run string, first int, now time.Time) (*bytes.Buffer, []string)
 }
 
 // The deadline starts when the batch is sent, including time waiting for a lookup slot.
-func poll(c settings, client *http.Client, slots chan struct{}, id string, sent time.Time) probe {
+func poll(c settings, client *http.Client, slots chan struct{}, project, service, id string, sent time.Time) probe {
 	p := probe{Event: id, Time: sent.UTC(), Outcomes: make(map[string]int)}
 	ctx, cancel := context.WithDeadline(context.Background(), sent.Add(5*time.Second))
 	defer cancel()
-	path := c.api + "/v1/projects/alpha/logs/" + id + "?service=bench&start=" + sent.Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	path := c.api + "/v1/projects/" + project + "/logs/" + id + "?service=" + service + "&start=" + sent.Add(-time.Second).UTC().Format(time.RFC3339Nano)
 	req, err := http.NewRequestWithContext(ctx, "GET", path, nil)
 	if err != nil {
 		p.Outcomes["invalid_request"]++
 		return p
 	}
-	req.SetBasicAuth("alice", c.alice)
+	if project == "beta" {
+		req.SetBasicAuth("ben", c.ben)
+	} else {
+		req.SetBasicAuth("alice", c.alice)
+	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -139,8 +143,9 @@ func poll(c settings, client *http.Client, slots chan struct{}, id string, sent 
 				Project string `json:"project_id"`
 				Event   string `json:"event_id"`
 				Service string `json:"service"`
+				Replica string `json:"replica_id"`
 			}
-			if json.Unmarshal(body, &row) != nil || row.Project != "alpha" || row.Service != "bench" || row.Event != id {
+			if json.Unmarshal(body, &row) != nil || row.Project != project || row.Service != service || row.Event != id || (service == "shortener" && row.Replica != project+"-1") {
 				p.Outcomes["wrong_event"]++
 			} else if elapsed <= 5*time.Second {
 				ms := millis(elapsed)
@@ -196,7 +201,7 @@ func offer(c settings, client *http.Client, start time.Time, evidence chan<- any
 		})
 		for i, id := range ids {
 			if samples[first+i] {
-				workers.Go(func() { evidence <- poll(c, client, lookups, id, sent) })
+				workers.Go(func() { evidence <- poll(c, client, lookups, "alpha", "bench", id, sent) })
 			}
 		}
 	}

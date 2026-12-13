@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/logsearch"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/logsearch"
 )
 
 func TestWindow(t *testing.T) {
@@ -86,33 +86,48 @@ func TestProbeIsIndependentOfCounters(t *testing.T) {
 	}
 }
 
-type synchronizedReaders struct{ arrived chan struct{} }
+type synchronizedReaders struct{ arrived chan time.Time }
 
-func (f synchronizedReaders) Evidence(ctx context.Context, q logsearch.Query) ([]logsearch.Event, *time.Time, error) {
+func (f synchronizedReaders) wait(ctx context.Context) error {
+	deadline, _ := ctx.Deadline()
 	select {
-	case f.arrived <- struct{}{}:
-		return nil, nil, context.DeadlineExceeded
+	case f.arrived <- deadline:
+		return context.DeadlineExceeded
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		return ctx.Err()
 	}
 }
+
+func (f synchronizedReaders) Examples(ctx context.Context, _ logsearch.Query) ([]logsearch.Event, error) {
+	return nil, f.wait(ctx)
+}
+
+func (f synchronizedReaders) Heartbeat(ctx context.Context, _ logsearch.Query) (*time.Time, error) {
+	return nil, f.wait(ctx)
+}
+
 func (f synchronizedReaders) Observe(ctx context.Context, _ access.Scope, w Window) (Observations, error) {
-	select {
-	case <-f.arrived:
-		return Observations{LastScrape: &w.End, Redirects: 2, ServerErrors: 1}, nil
-	case <-ctx.Done():
-		return Observations{}, ctx.Err()
+	deadline, ok := ctx.Deadline()
+	for range 2 {
+		select {
+		case other := <-f.arrived:
+			if !ok || !other.Equal(deadline) {
+				return Observations{}, context.DeadlineExceeded
+			}
+		case <-ctx.Done():
+			return Observations{}, ctx.Err()
+		}
 	}
+	return Observations{LastScrape: &w.End, Redirects: 2, ServerErrors: 1}, nil
 }
 
 func TestReadersRunConcurrentlyAndFailIndependently(t *testing.T) {
-	f := synchronizedReaders{make(chan struct{})}
+	f := synchronizedReaders{make(chan time.Time)}
 	s := Service{Events: f, Counters: f}
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
 	window, _ := Select(time.Now(), nil)
-	r := s.Investigate(ctx, access.Scope{}, window)
-	if !r.Partial || !r.HasEvidence() || r.Logs.Reason != "timeout" || r.Logs.Examples != nil || r.Metrics.Total == nil || *r.Metrics.Total != 3 {
+	r := s.Investigate(t.Context(), access.Scope{}, window)
+	if !r.Partial || !r.HasEvidence() || r.Logs.Reason != "timeout" || r.Logs.ExamplesReason != "timeout" ||
+		r.Logs.Examples != nil || r.Metrics.Total == nil || *r.Metrics.Total != 3 {
 		t.Fatalf("%+v", r)
 	}
 }

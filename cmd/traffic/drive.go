@@ -15,18 +15,19 @@ import (
 )
 
 type observation struct {
-	Kind      string          `json:"kind"`
-	Project   string          `json:"project_id"`
-	Run       string          `json:"run_id"`
-	Scheduled time.Time       `json:"scheduled"`
-	Time      time.Time       `json:"ts"`
-	Request   string          `json:"request_id,omitempty"`
-	Event     string          `json:"event_id,omitempty"`
-	Expected  int             `json:"expected_status"`
-	Status    int             `json:"status"`
-	Elapsed   float64         `json:"elapsed_ms"`
-	Error     string          `json:"error,omitempty"`
-	Response  json.RawMessage `json:"response,omitempty"`
+	Kind       string          `json:"kind"`
+	Project    string          `json:"project_id"`
+	Run        string          `json:"run_id"`
+	Scheduled  time.Time       `json:"scheduled"`
+	Time       time.Time       `json:"ts"`
+	Request    string          `json:"request_id,omitempty"`
+	Event      string          `json:"event_id,omitempty"`
+	Expected   int             `json:"expected_status"`
+	Status     int             `json:"status"`
+	Elapsed    float64         `json:"elapsed_ms"`
+	Error      string          `json:"error,omitempty"`
+	Visibility *probe          `json:"visibility,omitempty"`
+	Response   json.RawMessage `json:"response,omitempty"`
 }
 
 type totals struct {
@@ -124,6 +125,23 @@ func (c settings) readAPI(client *http.Client, o observation, suffix string, sav
 		o.Error = "unexpected_status"
 	case !json.Valid(body):
 		o.Error = "invalid_json"
+	case o.Kind == "search":
+		var rows []struct {
+			Project    string `json:"project_id"`
+			Service    string `json:"service"`
+			Deployment string `json:"deployment_id"`
+			Replica    string `json:"replica_id"`
+		}
+		// The delivery workload warms up Beta before it times the first search.
+		if json.Unmarshal(body, &rows) != nil || rows == nil || (c.sample && len(rows) == 0) {
+			o.Error = "invalid_search"
+		}
+		for _, row := range rows {
+			if row.Project != o.Project || row.Service != "shortener" || row.Deployment != "blue" || (c.sample && row.Replica != o.Project+"-1") {
+				o.Error = "wrong_scope"
+				break
+			}
+		}
 	case o.Kind == "incident":
 		var result struct {
 			Project string `json:"project_id"`
@@ -176,10 +194,21 @@ func drive(c settings, client *http.Client, raw io.Writer, demo bool) (*driveRep
 	events := make(chan observation, 128)
 	for _, t := range targets {
 		workers.Go(func() {
+			var sampled map[int]bool
+			if c.sample {
+				sampled = sampleIDs(c.seed, int(c.duration/time.Second), t.rps)
+			}
+			slots := make(chan struct{}, 2)
 			schedule(start, c.duration, t.rps, func(n int, slot time.Time) {
 				code, want := c.route(t.project, t.code, n, slot.Sub(start), demo)
 				o := observation{Kind: "redirect", Run: c.id, Project: t.project, Scheduled: slot.UTC(), Expected: want}
-				events <- redirect(client, t.base, code, n, o)
+				o = redirect(client, t.base, code, n, o)
+				if sampled[n-1] {
+					// Start the clock at redirect dispatch, including the redirect itself.
+					probe := poll(c, client, slots, t.project, "shortener", o.Event, o.Time)
+					o.Visibility = &probe
+				}
+				events <- o
 			})
 		})
 	}

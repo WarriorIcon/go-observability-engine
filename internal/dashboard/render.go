@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"go-observability-engine/internal/incident"
-	"go-observability-engine/internal/logsearch"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/logsearch"
 )
 
 // LiveJS refreshes only the live page. A replay freezes its selected minute.
@@ -51,25 +51,38 @@ var page = template.Must(template.New("incident").Funcs(template.FuncMap{
 		}
 		return *n
 	},
-	"highlight": func(n *int64) bool { return n != nil && *n > 0 },
+	"highlight": positive,
 	"pretty":    func(e logsearch.Event) string { b, _ := json.MarshalIndent(e, "", "  "); return string(b) },
 	"headline":  headline,
 }).Parse(source))
 
+func positive(n *int64) bool { return n != nil && *n > 0 }
+
 func headline(r incident.Report) string {
+	// A logged failure can fall between the last scrape and the window end.
+	// Leave the sampled rate intact and identify where we saw the error.
+	logged := len(r.Logs.Examples) > 0
 	switch {
 	case !r.HasEvidence():
 		return "No usable evidence"
 	case r.Metrics.Total == nil:
+		if logged {
+			return "5xx seen in logs · counters unavailable"
+		}
 		return "Request volume unknown"
 	case *r.Metrics.Total == 0:
+		if logged {
+			return "5xx seen in logs · no sampled traffic"
+		}
 		return "No requests observed"
-	case *r.Metrics.ServerErrors > 0:
+	case positive(r.Metrics.ServerErrors):
 		return "Server errors observed"
-	case *r.Metrics.ClientErrors > 0:
+	case logged:
+		return "5xx seen in logs · none in sampled counters"
+	case positive(r.Metrics.ClientErrors):
 		return "Client errors observed"
 	default:
-		return "All responses redirected"
+		return "All sampled attempts redirected"
 	}
 }
 

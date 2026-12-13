@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
 )
 
 func TestErrorMinutes(t *testing.T) {
@@ -62,7 +62,7 @@ func TestErrorMinutes(t *testing.T) {
 		t.Fatal("invalid query reached VictoriaMetrics")
 	}
 	got, err := reader.ErrorMinutes(t.Context(), scope, w)
-	want := []incident.ErrorMinute{{End: end, ServerErrors: 47}, {End: start, ServerErrors: 3}}
+	want := []incident.ErrorMinute{{End: end, ServerErrors: 47}}
 	if err != nil || calls.Load() != 1 || !slices.Equal(got, want) {
 		t.Fatalf("got %v after %d queries, error %v", got, calls.Load(), err)
 	}
@@ -107,5 +107,40 @@ func TestDecodeHistory(t *testing.T) {
 				t.Fatalf("accepted malformed history %v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestEveryHistoryMinuteIsReplayable(t *testing.T) {
+	users, _ := access.New("a", "b")
+	scope, err := users.Authorize("alice", "a", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		start, _ := time.Parse(time.RFC3339, q.Get("start"))
+		end, _ := time.Parse(time.RFC3339, q.Get("end"))
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[
+			{"metric":{"project_id":"alpha"},"values":[[%d,"2"],[%d,"1"]]}
+		]}}`, start.Unix(), end.Unix())
+	}))
+	defer srv.Close()
+	reader := Reader{URL: srv.URL, Client: srv.Client()}
+	for _, offset := range []time.Duration{0, time.Nanosecond, 4 * time.Second, incident.LiveDelay - time.Nanosecond, incident.LiveDelay} {
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC).Add(offset)
+		w, _ := incident.Select(now, nil)
+		got, err := reader.ErrorMinutes(t.Context(), scope, w)
+		want := 2
+		if offset > 0 && offset < incident.LiveDelay {
+			want = 1
+		}
+		if err != nil || len(got) != want {
+			t.Errorf("%v: got %v, %v, want %d minutes", now, got, err, want)
+		}
+		for _, minute := range got {
+			if _, err := incident.Select(now, &minute.End); err != nil {
+				t.Errorf("%v: replay rejected history link %v", now, minute.End)
+			}
+		}
 	}
 }

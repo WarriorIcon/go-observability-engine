@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"go-observability-engine/internal/links"
-	"go-observability-engine/internal/telemetry"
+	"github.com/WarriorIcon/go-observability-engine/internal/links"
+	"github.com/WarriorIcon/go-observability-engine/internal/telemetry"
 )
 
 type testStore struct {

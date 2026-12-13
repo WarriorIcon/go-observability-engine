@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"go-observability-engine/internal/logsearch"
+	"github.com/WarriorIcon/go-observability-engine/internal/logsearch"
 )
 
 type Reader struct {
@@ -38,20 +38,16 @@ func (r *Reader) Search(ctx context.Context, q logsearch.Query) ([]logsearch.Eve
 	return r.query(ctx, q, search)
 }
 
-// Evidence reads examples and the heartbeat under the same caller deadline.
-func (r *Reader) Evidence(ctx context.Context, q logsearch.Query) ([]logsearch.Event, *time.Time, error) {
-	rows, err := r.query(ctx, q, examples)
-	if err != nil {
-		return nil, nil, err
-	}
+func (r *Reader) Examples(ctx context.Context, q logsearch.Query) ([]logsearch.Event, error) {
+	return r.query(ctx, q, examples)
+}
+
+func (r *Reader) Heartbeat(ctx context.Context, q logsearch.Query) (*time.Time, error) {
 	beats, err := r.query(ctx, q, heartbeat)
-	if err != nil {
-		return nil, nil, err
+	if err != nil || len(beats) == 0 {
+		return nil, err
 	}
-	if len(beats) == 0 {
-		return rows, nil, nil
-	}
-	return rows, &beats[0].TS, nil
+	return &beats[0].TS, nil
 }
 
 // ClickHouse stores millisecond timestamps. Rounding both boundaries up keeps

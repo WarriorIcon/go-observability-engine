@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
 )
 
 // This runs before any traffic in a fresh test project.

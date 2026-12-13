@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/clickhouse"
-	"go-observability-engine/internal/httpapi"
-	"go-observability-engine/internal/httpserver"
-	"go-observability-engine/internal/incident"
-	"go-observability-engine/internal/victoriametrics"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/clickhouse"
+	"github.com/WarriorIcon/go-observability-engine/internal/httpapi"
+	"github.com/WarriorIcon/go-observability-engine/internal/httpserver"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/victoriametrics"
 )
 
 func env(name, fallback string) string {

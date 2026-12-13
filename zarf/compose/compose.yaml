@@ -43,7 +43,6 @@ services:
     command: [shortener]
     depends_on:
       postgres-alpha: {condition: service_healthy}
-      vector: {condition: service_started}
     environment:
       PROJECT_ID: alpha
       DEPLOYMENT_ID: blue
@@ -74,7 +73,6 @@ services:
     command: [shortener]
     depends_on:
       postgres-beta: {condition: service_healthy}
-      vector: {condition: service_started}
     environment:
       PROJECT_ID: beta
       DEPLOYMENT_ID: blue
@@ -117,7 +115,7 @@ services:
       ALPHA_PROBE: ${ALPHA_PROBE}
       BETA_PROBE: ${BETA_PROBE}
       BATCH_EVENTS: "${BATCH_EVENTS:-50}"
-      BATCH_SECONDS: "${BATCH_SECONDS:-0.5}"
+      BATCH_SECONDS: "${BATCH_SECONDS:-0.1}"
     depends_on:
       clickhouse: {condition: service_healthy}
     cpus: 1

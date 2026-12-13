@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
 )
 
 // ErrorMinutes returns navigation hints, newest first. Missing minutes can mean
@@ -42,7 +42,16 @@ func (r *Reader) ErrorMinutes(ctx context.Context, scope access.Scope, w inciden
 		return nil, err
 	}
 	defer body.Close()
-	return decodeHistory(body, scope.Project(), start, end)
+	minutes, err := decodeHistory(body, scope.Project(), start, end)
+	if err != nil {
+		return nil, err
+	}
+	// The live delay and rounding can put the oldest end just outside
+	// the replay window. Check against the exact same clock as the report.
+	return slices.DeleteFunc(minutes, func(m incident.ErrorMinute) bool {
+		_, err := incident.Select(w.QueriedAt, &m.End)
+		return err != nil
+	}), nil
 }
 
 func historyQuery(project string) string {

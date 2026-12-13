@@ -23,6 +23,7 @@ restore_recovery() {
     run_check "$recovery_id" reload
   fi
   # Leave the separate demo untouched. Keep the recovery volumes and reports.
+  stop_workload || status=1
   dc down || status=1
   exit "$status"
 }

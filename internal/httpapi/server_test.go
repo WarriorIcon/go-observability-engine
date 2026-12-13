@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,17 +15,18 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/incident"
-	"go-observability-engine/internal/logsearch"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/clickhouse"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/logsearch"
 )
 
 var clock = time.Date(2026, 12, 12, 14, 29, 0, 0, time.UTC)
 
 type stores struct {
-	calls                atomic.Int32
-	logsErr, metricsErr  error
-	quiet, misses, stale bool
+	calls                             atomic.Int32
+	logsErr, heartbeatErr, metricsErr error
+	quiet, misses, stale              bool
 }
 
 func (s *stores) Search(_ context.Context, q logsearch.Query) ([]logsearch.Event, error) {
@@ -36,16 +39,20 @@ func (s *stores) Search(_ context.Context, q logsearch.Query) ([]logsearch.Event
 		Status: &code, Reason: "test_fault", TS: q.End.Add(-time.Second), Deployment: q.Deployment}}, s.logsErr
 }
 
-func (s *stores) Evidence(ctx context.Context, q logsearch.Query) ([]logsearch.Event, *time.Time, error) {
-	beat := q.End.Add(-time.Second)
-	if s.stale {
-		beat = q.End.Add(-20 * time.Second)
-	}
+func (s *stores) Examples(ctx context.Context, q logsearch.Query) ([]logsearch.Event, error) {
 	rows, err := s.Search(ctx, q)
 	if s.quiet || s.misses {
 		rows = nil
 	}
-	return rows, &beat, err
+	return rows, err
+}
+
+func (s *stores) Heartbeat(_ context.Context, q logsearch.Query) (*time.Time, error) {
+	beat := q.End.Add(-time.Second)
+	if s.stale {
+		beat = q.End.Add(-20 * time.Second)
+	}
+	return &beat, s.heartbeatErr
 }
 
 func (s *stores) Observe(_ context.Context, scope access.Scope, w incident.Window) (incident.Observations, error) {
@@ -187,11 +194,12 @@ func TestOneAnswerInBothFormats(t *testing.T) {
 		{"quiet", &stores{quiet: true}, 200, false, "No requests observed", `"error_fraction":null`},
 		{"misses", &stores{misses: true}, 200, false, "Client errors observed", `"client_errors":600`},
 		{"expired", &stores{stale: true}, 200, true, "Partial evidence", `"state":"stale"`},
-		{"log timeout", &stores{logsErr: context.DeadlineExceeded}, 200, true, "Server errors observed", `"examples":null`},
-		{"no metrics", &stores{metricsErr: errors.New("secret")}, 200, true, "Request volume unknown", `"total":null`},
-		{"stale examples only", &stores{stale: true, metricsErr: errors.New("secret")}, 200, true, "Request volume unknown", `"state":"stale"`},
+		{"examples timeout", &stores{logsErr: context.DeadlineExceeded}, 200, true, "Examples are unavailable", `"examples_reason":"timeout"`},
+		{"heartbeat timeout", &stores{heartbeatErr: context.DeadlineExceeded}, 200, true, "req-1", `"last_heartbeat":null`},
+		{"no metrics", &stores{metricsErr: errors.New("secret")}, 200, true, "5xx seen in logs · counters unavailable", `"total":null`},
+		{"stale examples only", &stores{stale: true, metricsErr: errors.New("secret")}, 200, true, "5xx seen in logs · counters unavailable", `"state":"stale"`},
 		{"stale empty logs only", &stores{stale: true, quiet: true, metricsErr: errors.New("secret")}, 503, true, "No usable evidence", `"state":"stale"`},
-		{"offline", &stores{logsErr: errors.New("secret"), metricsErr: errors.New("secret")}, 503, true, "No usable evidence", `"examples":null`},
+		{"offline", &stores{logsErr: errors.New("secret"), heartbeatErr: errors.New("secret"), metricsErr: errors.New("secret")}, 503, true, "No usable evidence", `"examples":null`},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			api := newTestAPI(t, scenario.f).Handler()
@@ -228,16 +236,22 @@ func TestLookupAndOperationalMetrics(t *testing.T) {
 	if w := get(api, lookup, "alice"); w.Code != 404 {
 		t.Fatal(w.Code)
 	}
-	f.logsErr = context.DeadlineExceeded
-	if w := get(api, path, "alice"); w.Code != 200 {
-		t.Fatal(w.Code)
+	for _, timeouts := range []struct{ examples, heartbeat error }{
+		{context.DeadlineExceeded, nil},
+		{nil, context.DeadlineExceeded},
+		{context.DeadlineExceeded, context.DeadlineExceeded},
+	} {
+		f.logsErr, f.heartbeatErr = timeouts.examples, timeouts.heartbeat
+		if w := get(api, path, "alice"); w.Code != 200 {
+			t.Fatal(w.Code)
+		}
 	}
 	if w := get(api, "/v1/projects/alpha/logs?service=shortener", "alice"); w.Code != 503 {
 		t.Fatal(w.Code)
 	}
 	w := httptest.NewRecorder()
 	s.Metrics(w, httptest.NewRequest("GET", "/metrics", nil))
-	for _, sample := range []string{"logapi_partial_responses_total 1", `logapi_store_timeouts_total{store="clickhouse"} 2`, `logapi_request_duration_seconds_count{route="search",status="503"} 1`} {
+	for _, sample := range []string{"logapi_partial_responses_total 3", `logapi_store_timeouts_total{store="clickhouse"} 4`, `logapi_request_duration_seconds_count{route="search",status="503"} 1`} {
 		if !strings.Contains(w.Body.String(), sample) {
 			t.Errorf("missing %q", sample)
 		}
@@ -316,5 +330,55 @@ func TestOnlyLivePagesPoll(t *testing.T) {
 	}
 	if js := get(api, "/assets/live.js", ""); js.Code != 200 || !strings.HasPrefix(js.Header().Get("Content-Type"), "text/javascript") || !strings.Contains(js.Body.String(), "/error-minutes") {
 		t.Fatal("missing dashboard script")
+	}
+}
+
+func TestIndependentLogEvidenceWithoutMetrics(t *testing.T) {
+	end := clock.Add(-incident.LiveDelay)
+	for _, test := range []struct {
+		name                               string
+		failExamples, failHeartbeat, empty bool
+		status                             int
+		state, examples, message           string
+	}{
+		{"logged error", false, true, false, 200, "unavailable", `"examples":[{`, "5xx seen in logs"},
+		{"heartbeat only", true, false, false, 200, "current", `"examples":null`, "Examples are unavailable"},
+		{"empty examples only", false, true, true, 503, "unavailable", `"examples":[]`, "No matching 5xx records"},
+		{"neither", true, true, false, 503, "unavailable", `"examples":null`, "Examples are unavailable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query, _ := io.ReadAll(r.Body)
+				beat := strings.Contains(string(query), "kind = 'heartbeat'")
+				switch {
+				case beat && test.failHeartbeat, !beat && test.failExamples:
+					http.Error(w, "private failure details", http.StatusServiceUnavailable)
+				case beat:
+					fmt.Fprintf(w, `{"kind":"heartbeat","project_id":"alpha","service":"shortener","unix_ms":%d}`, end.UnixMilli()-1000)
+				case !test.empty:
+					fmt.Fprintf(w, `{"kind":"access","status":503,"project_id":"alpha","service":"shortener","event_id":"kept","unix_ms":%d}`, end.UnixMilli()-1000)
+				}
+			}))
+			defer ch.Close()
+			api := newTestAPI(t, &stores{metricsErr: context.DeadlineExceeded})
+			api.incidents.Events = &clickhouse.Reader{URL: ch.URL, Client: ch.Client()}
+			h := api.Handler()
+			response := get(h, path, "alice")
+			var report incident.Report
+			if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			body := response.Body.String()
+			if response.Code != test.status || !report.Partial || report.Logs.State != test.state ||
+				(report.Logs.LastHeartbeat == nil) != test.failHeartbeat || (report.Logs.Reason == "read_failed") != test.failHeartbeat ||
+				strings.Contains(body, `"examples_reason":"read_failed"`) != test.failExamples || !strings.Contains(body, test.examples) ||
+				strings.Contains(body, "private failure details") {
+				t.Errorf("unexpected incident %d %s", response.Code, body)
+			}
+			page := get(h, path[3:], "alice")
+			if page.Code != test.status || !strings.Contains(page.Body.String(), test.message) {
+				t.Errorf("got HTML status %d, expected %d and %q", page.Code, test.status, test.message)
+			}
+		})
 	}
 }

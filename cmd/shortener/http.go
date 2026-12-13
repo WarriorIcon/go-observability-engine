@@ -12,8 +12,8 @@ import (
 	"regexp"
 	"time"
 
-	"go-observability-engine/internal/links"
-	"go-observability-engine/internal/telemetry"
+	"github.com/WarriorIcon/go-observability-engine/internal/links"
+	"github.com/WarriorIcon/go-observability-engine/internal/telemetry"
 )
 
 const databaseTimeout = 750 * time.Millisecond

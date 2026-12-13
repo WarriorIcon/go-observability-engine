@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"go-observability-engine/internal/telemetry"
+	"github.com/WarriorIcon/go-observability-engine/internal/telemetry"
 )
 
 func TestBrowserShortener(t *testing.T) {

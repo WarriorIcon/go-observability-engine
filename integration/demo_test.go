@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
 )
 
 var demoID = flag.String("demo-id", "", "completed demo run in /reports")

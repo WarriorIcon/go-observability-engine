@@ -17,6 +17,7 @@ for dir in pg-alpha pg-beta logs metrics; do
   fi
 done
 source zarf/scripts/common.sh demo
+source zarf/scripts/vm-runtime.sh
 dc() {
   docker compose --env-file "$settings" -p "$COMPOSE_PROJECT_NAME" \
     -f zarf/compose/compose.yaml -f zarf/gcp/volumes.yaml "$@"
@@ -33,7 +34,9 @@ check_link() {
 case "$action" in
   up)
     build
-    start
+    start_workload
+    date +%s > "$root/workload-ready-at"
+    start_observability
     verify Ready
     touch "$root/initialized"
     date +%s > "$root/ready-at"
@@ -48,7 +51,7 @@ case "$action" in
     ;;
   drain)
     date +%s > "$root/stopped-at"
-    dc stop -t 20 url-shortener-alpha url-shortener-beta
+    stop_workload
     for service in url-shortener-alpha url-shortener-beta; do
       [[ $(docker inspect -f '{{.State.ExitCode}}' "$(dc ps -aq "$service")") == 0 ]]
     done
@@ -61,6 +64,7 @@ case "$action" in
     verify Demo -demo-id cloud-before
     cp "$lab_dir/reports/cloud-before-verified.json" "$root/after.json"
     verify Smoke
+    echo "Interruption through shortener readiness: $(( $(< "$root/workload-ready-at") - $(< "$root/stopped-at") )) s"
     echo "Interruption through fresh telemetry readiness: $(( $(< "$root/ready-at") - $(< "$root/stopped-at") )) s"
     ;;
   credentials) credentials ;;

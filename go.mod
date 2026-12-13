@@ -1,4 +1,4 @@
-module go-observability-engine
+module github.com/WarriorIcon/go-observability-engine
 
 go 1.25.0
 

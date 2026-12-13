@@ -115,7 +115,7 @@ input{width:100%}
 <div id="reading">
 <div class="row hero">
 <div><p class="kicker">Project {{.Project}} &nbsp; / &nbsp; {{.Service}}</p><h1>{{headline .}}</h1></div>
-{{if not .HasEvidence}}<span class="badge bad">503 · Unavailable</span>{{else if .Partial}}<span class="badge warn">Partial evidence</span>{{else}}<span class="badge good">Evidence complete</span>{{end}}
+{{if not .HasEvidence}}<span class="badge bad">503 · Unavailable</span>{{else if .Partial}}<span class="badge warn">Partial evidence</span>{{else}}<span class="badge good">All sources current</span>{{end}}
 </div>
 <details class="range">
 <summary>{{if eq .Mode "live"}}Live · last 60 s · 10 s delay{{else}}Historical{{end}} &nbsp; / &nbsp; {{date .Start}} · {{time .Start}} – {{time .End}} UTC &nbsp; ▾</summary>
@@ -127,9 +127,9 @@ input{width:100%}
 {{if eq .Mode "live"}}<p id="poll" role="status">Auto-refresh requires JavaScript.</p>{{end}}
 <section class="overview" aria-label="Response breakdown">
 <div class="primary">
-<p class="kicker">5xx error rate</p>
-<div class="rate {{if highlight .Metrics.ServerErrors}}bad{{else if .Metrics.ErrorFraction}}good{{end}}">{{percent .Metrics.ErrorFraction}}</div>
-<p>{{if .Metrics.Total}}{{count .Metrics.Total}} HTTP responses{{else}}Count unknown{{end}}</p>
+<p class="kicker">Sampled 5xx error rate</p>
+<div class="rate {{if highlight .Metrics.ServerErrors}}bad{{else if .Logs.Examples}}warn{{else if .Metrics.ErrorFraction}}good{{end}}">{{percent .Metrics.ErrorFraction}}</div>
+<p>{{if .Metrics.Total}}{{count .Metrics.Total}} redirect attempts{{else}}Count unknown{{end}}</p>
 </div>
 <div>
 <div class="legend">
@@ -138,7 +138,15 @@ input{width:100%}
 <div><span class="dot bad">5xx server</span><strong>{{count .Metrics.ServerErrors}}</strong></div>
 </div>
 <div class="bar" aria-hidden="true"><span class="good" style="flex-grow:{{size .Metrics.Redirects}}"></span><span class="warn" style="flex-grow:{{size .Metrics.ClientErrors}}"></span><span class="bad" style="flex-grow:{{size .Metrics.ServerErrors}}"></span></div>
-<p>{{if not .Metrics.Total}}Without reliable counters, logs alone cannot establish the error fraction.{{else if not .Metrics.ErrorFraction}}No requests in this minute, so there is no error rate.{{else}}Counts are estimates from five-second samples. Older requests leave the window as it moves.{{end}}</p>
+<p>{{if not .Metrics.Total}}
+Without reliable counters, logs alone cannot establish the error fraction.
+{{else if not .Metrics.ErrorFraction}}
+The counters recorded no attempts, so there is no sampled error rate.
+{{else if and .Logs.Examples (not (highlight .Metrics.ServerErrors))}}
+A logged error can fall between the last counter sample and the end of this minute.
+{{else}}
+Counts are estimates from five-second samples. Older requests leave the window as it moves.
+{{end}}</p>
 </div>
 </section>
 </div>
@@ -155,8 +163,8 @@ input{width:100%}
 <p>Scrape · {{age .End .Metrics.LastScrape}}</p>{{with .Metrics.Reason}}<small>{{human .}}</small>{{end}}</article>
 <article><div><h3>PostgreSQL</h3><b class="{{.Database.State}}">{{.Database.State}}</b></div>
 <p>Probe · {{age .End .Database.ObservedAt}}</p>{{with .Database.Reason}}<small>{{human .}}</small>{{end}}</article>
-<article><div><h3>Log delivery</h3><b class="{{.Logs.State}}">{{.Logs.State}}</b></div>
-<p>Heartbeat · {{age .End .Logs.LastHeartbeat}}</p>{{with .Logs.Reason}}<small>{{human .}}</small>{{end}}</article>
+<article><div><h3>Log heartbeat</h3><b class="{{.Logs.State}}">{{.Logs.State}}</b></div>
+<p>Last signal · {{age .End .Logs.LastHeartbeat}}</p>{{with .Logs.Reason}}<small>{{human .}}</small>{{end}}</article>
 </section>
 <section class="events">
 <div class="row"><h2>5xx examples in this minute</h2><small>Up to ten · newest first</small></div>
@@ -165,7 +173,7 @@ input{width:100%}
 <code class="identifier">{{.RequestID}}</code><span class="reason">{{human .Reason}}</span><small class="location">{{.Deployment}} / {{.Replica}}</small></summary>
 <pre>{{pretty .}}</pre></details>
 {{else}}
-<p class="empty">{{if eq .Logs.State "unavailable"}}The log query failed. Examples are unavailable.{{else if eq .Logs.State "stale"}}No matching records yet. The heartbeat is stale, so more records may arrive.{{else}}No matching 5xx records in this minute.{{end}}</p>
+<p class="empty">{{if .Logs.ExamplesReason}}Examples are unavailable ({{human .Logs.ExamplesReason}}).{{else if ne .Logs.State "current"}}No matching 5xx records found. Log delivery could not be confirmed.{{else}}No matching 5xx records in this minute.{{end}}</p>
 {{end}}
 </section>
 <footer class="row"><span>Observation ages refer to the window end.</span><span>Queried {{time .QueriedAt}} UTC</span></footer>

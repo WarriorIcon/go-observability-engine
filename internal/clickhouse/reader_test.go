@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/logsearch"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/logsearch"
 )
 
 func authorizedQuery(t *testing.T) logsearch.Query {
@@ -65,9 +65,13 @@ func TestReadersBindScopeAndTime(t *testing.T) {
 	}))
 	defer srv.Close()
 	r := Reader{URL: srv.URL, User: "reader", Client: srv.Client()}
-	rows, beat, err := r.Evidence(t.Context(), q)
-	if err != nil || beat == nil || len(rows) != 1 || *rows[0].Status != 503 || beat.UnixMilli() != q.End.UnixMilli()-2000 {
-		t.Fatalf("%v: %v %v", err, rows, beat)
+	rows, err := r.Examples(t.Context(), q)
+	if err != nil || len(rows) != 1 || *rows[0].Status != 503 {
+		t.Fatalf("examples: %v %v", err, rows)
+	}
+	beat, err := r.Heartbeat(t.Context(), q)
+	if err != nil || beat == nil || beat.UnixMilli() != q.End.UnixMilli()-2000 {
+		t.Fatalf("heartbeat: %v %v", err, beat)
 	}
 	q.Deployment = "blue"
 	if _, err := r.Search(t.Context(), q); err != nil {

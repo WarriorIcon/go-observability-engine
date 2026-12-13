@@ -33,7 +33,7 @@ case "$action" in
   unit) unit; exit ;;
   test) unit; source zarf/scripts/common.sh test ;;
   recovery) source zarf/scripts/common.sh recovery ;;
-  bench) source zarf/scripts/common.sh bench ;;
+  bench|delivery) source zarf/scripts/common.sh bench ;;
   *)
     source zarf/scripts/common.sh demo
     source zarf/scripts/local.sh
@@ -47,12 +47,21 @@ case "$action" in
   demo) start_local; run_traffic ;;
   test)
     # Only this isolated, disposable project is removed by the test target.
-    trap 'dc down --volumes --remove-orphans' EXIT
+    source zarf/scripts/startup_test.sh
+    trap 'stop_workload || echo "Workload stop failed during cleanup." >&2; dc down --volumes --remove-orphans' EXIT
+    stop_workload
     dc down --volumes --remove-orphans
     build
-    start
+    docker run --rm --network none --user 0:0 --tmpfs /work -w /work -i \
+      -v "$PWD/zarf/scripts/vm-runtime.sh:/runtime.sh:ro" \
+      "go-observability-engine:$COMPOSE_PROJECT_NAME" sh < zarf/scripts/vm_runtime_test.sh
+    start_workload
+    [[ -z "$(dc ps -aq vector clickhouse)" ]]
+    verify ColdStart
+    start_observability
     verify Ready
     verify Controls
+    verify LoggingResumed
     verify Smoke
     traffic drive -duration 3s -fault-every 5
     permissions=$(dc exec -T postgres-alpha psql -U postgres -d shortener -Atqc "SELECT has_table_privilege('probe','links','SELECT')")
@@ -77,7 +86,7 @@ case "$action" in
     verify Ready
     source zarf/scripts/recovery.sh
     ;;
-  bench) source zarf/scripts/bench.sh ;;
+  bench|delivery) source zarf/scripts/bench.sh ;;
   smoke) verify Ready; verify Smoke ;;
   credentials) credentials ;;
   ops) dc up -d grafana; echo "Grafana (admin) $GRAFANA_DASHBOARD_URL" ;;
@@ -85,10 +94,11 @@ case "$action" in
     docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
       --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
     ;;
-  down) dc down ;;
+  down) stop_workload; dc down ;;
   reset)
     read -r -p "Delete only goobs-demo database volumes? Type goobs-demo to confirm: " answer
     [[ "$answer" == goobs-demo ]] || exit 1
+    stop_workload
     dc down --volumes
     echo "Database volumes reset. Existing credentials and run reports were kept."
     ;;

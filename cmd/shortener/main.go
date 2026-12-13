@@ -14,9 +14,9 @@ import (
 
 	_ "github.com/lib/pq"
 
-	"go-observability-engine/internal/httpserver"
-	"go-observability-engine/internal/links"
-	"go-observability-engine/internal/telemetry"
+	"github.com/WarriorIcon/go-observability-engine/internal/httpserver"
+	"github.com/WarriorIcon/go-observability-engine/internal/links"
+	"github.com/WarriorIcon/go-observability-engine/internal/telemetry"
 )
 
 func main() {

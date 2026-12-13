@@ -41,7 +41,12 @@ verify() {
   dc run --rm -T --no-deps check "-test.run=^Test$test$" "$@"
 }
 build() { dc build logapi; }
-start() { dc up -d --wait --wait-timeout 120; }
+# Keep redirects available even if pulling or starting the telemetry services fails.
+start_workload() { dc up -d --wait --wait-timeout 120 url-shortener-alpha url-shortener-beta; }
+start_observability() { dc up -d --wait --wait-timeout 120 clickhouse vector victoriametrics logapi "$@"; }
+start() { start_workload && start_observability; }
+# Allow senders to drain while Vector and ClickHouse are still running.
+stop_workload() { dc stop -t 20 url-shortener-alpha url-shortener-beta; }
 credentials() {
   echo "Private demo passwords. Do not publish this output."
   grep -E '^(ALICE|BEN|GRAFANA)_PASSWORD=' "$settings"

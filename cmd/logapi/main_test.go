@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/httpserver"
+	"github.com/WarriorIcon/go-observability-engine/internal/httpserver"
 )
 
 const loopback = "127.0.0.1:0"

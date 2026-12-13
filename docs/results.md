@@ -1,6 +1,6 @@
 # Observed behavior on one host
 
-**12 December 2026 · Docker Desktop 29.9.2 · Linux x86-64 · 12 logical CPUs · 23.5 GiB available to Docker.** ClickHouse was limited to two CPUs and 3 GiB, Vector to one CPU and 512 MiB. The Compose projects used separate networks and volumes but shared the machine during these runs. Treat these as local observations. Repeat on a quiet host before attributing smaller timing differences to a code change.
+**12–13 December 2026 · Docker Desktop 29.9.2 · Linux x86-64 · 12 logical CPUs · 23.5 GiB available to Docker.** ClickHouse was limited to two CPUs and 3 GiB, Vector to one CPU and 512 MiB. The Compose projects used separate networks and volumes but shared the machine during these runs. Treat these as local observations. Repeat on a quiet host before attributing smaller timing differences to a code change.
 
 ## Why two correct answers can differ
 
@@ -11,6 +11,52 @@ In the earlier 12 December run, the test client received 120 controlled 503s amo
 The operator queried the full run by project and event ID after traffic stopped. All 1,500 Alpha and 1,500 Beta access IDs were present with no extra copies. The ten error examples are a user interface limit. The client, counters and log rows answer different questions.
 
 The healthy Beta incident API returned 100 complete responses at two per second with a p95 of **10.63 ms**, below the 500 ms target. The authorization checks separately used colliding event IDs, a deliberately wrong source label and duplicated writes. Alice received a 403 for Beta. The read path returned one logical event for each authorized project.
+
+## Redirect delivery under load
+
+**13 December 2026 · `make delivery` · `bench-20261213T124439-237660`.** For each row, Alpha offered 100 redirects/s for 60 seconds. Beta offered 10 redirects/s and two authenticated searches/s. Beta stored all 600 IDs every time. **At 500 ms, Alpha rejected almost 60% of its access logs even though redirects and Beta searches stayed fast.** The shorter timer let the same Go senders keep up.
+
+| Order | Flush | Alpha stored / 6,000 | Rejected | Visible by 2 s / 120 | Alpha redirect p95 | Beta search p95 | Inserts | Merges | Active parts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 500 ms | 2,417 | 3,583 | 54 | 0.87 ms | 6.20 ms | 118 | 24 | 3 |
+| 2 | 250 ms | 4,741 | 1,259 | 95 | 0.93 ms | 6.60 ms | 235 | 47 | 5 |
+| 3 | 100 ms | 6,000 | 0 | 120 | 0.99 ms | 6.80 ms | 378 | 75 | 1 |
+| 4 | 100 ms | 6,000 | 0 | 120 | 0.87 ms | 6.12 ms | 386 | 77 | 2 |
+| 5 | 250 ms | 4,734 | 1,266 | 95 | 0.87 ms | 6.14 ms | 235 | 47 | 4 |
+| 6 | 500 ms | 2,416 | 3,584 | 46 | 0.98 ms | 6.32 ms | 118 | 24 | 4 |
+
+Each trial used fresh storage, a five-second warm-up and a 50-event Vector cap. The second round reversed the order. No client reported an unexpected response. All dispatches fell inside the window, at most 6.4 ms late. Every missing ID matched a sender rejection. There were no extra physical copies or unexplained outcomes. All 720 Beta visibility samples met the two-second target.
+
+**Decision.** Use **100 ms locally**. Each Go shortener has two workers, each waiting for acknowledgement of at most ten events. With two apps, the normal maximum in flight is 40, below the 50-event batch cap. A 500 ms timer limits a busy app to roughly 40 events/s before overhead. Increasing the queue would only delay rejections. At 100 ms both projects met the [delivery and search targets](runbook.md#interpret-a-delivery-trial) twice. The bounded sender still sheds load under pressure.
+
+### ClickHouse work and cost
+
+| Flush | CPU seconds, both runs | Memory at end | Inserts per million stored access IDs | CPU seconds per million stored access IDs |
+| --- | ---: | ---: | ---: | ---: |
+| 500 ms | 42.51 | 426–428 MiB | 39,118 | 7,046 |
+| 250 ms | 27.61 | 415–417 MiB | 44,028 | 2,586 |
+| 100 ms | 14.92 | 417–419 MiB | 57,879 | 1,130 |
+
+Together the 100 ms runs used 764 inserts versus 236 at 500 ms, about 3.2 times as many. Normalize by unique delivered access IDs across both projects to compare work per million. These estimates describe this test on one shared host. They do not predict a cloud bill. Shorter flushes also reduce repeated visibility queries for missing IDs, so this CPU comparison includes a changing read workload.
+
+- Insert and merge counts cover the scheduled minute. Inserts include both projects and heartbeats. Active data parts are a snapshot after the grace period. Longer runs must check whether merges keep up.
+- Cgroup v2 measurements cover the ClickHouse container while the traffic command runs, including client startup and trailing probes. Memory is an end reading. The four-second grace period and final reconciliation are outside that CPU interval.
+- Two IDs per second per project were polled through the authenticated Go API every 100 ms with a five-second deadline and two concurrent lookups per project. Time starts at redirect dispatch. IDs still missing at two seconds count against visibility. The final check joins client, sender and physical rows by run, project and event ID.
+- The demo was running on the same host. Separate Compose checks overlapped some short screens. The paired runs used project and event identity. Later checks also require the expected replica label and nonempty warmed searches.
+
+**Final confirmation.** A fresh 60-second run at 100 ms (`bench-20261213T130115-259245-confirm`, seed 3) passed the stricter checks. All 6,000 Alpha and 600 Beta access IDs arrived once. All 240 sampled IDs appeared within two seconds. No requests started outside the interval. Maximum dispatch delay was 2.50 ms and Beta search p95 was 5.71 ms. ClickHouse recorded 390 inserts and 78 merges, with two active parts at inspection. This extra run is excluded from the paired comparison.
+
+### Short overload checks
+
+Each cell is **stored / offered Alpha access IDs** over 15 seconds. Each timer used fresh storage, then increasing rates on that stack. Beta stayed at 10 redirects/s and two searches/s. All 150 Beta access IDs arrived in each check.
+
+| Timer | 10/s | 25/s | 50/s | 200/s |
+| --- | ---: | ---: | ---: | ---: |
+| 500 ms | 150 / 150 | 375 / 375 | 628 / 750 | 650 / 3,000 |
+| 250 ms | 150 / 150 | 375 / 375 | 750 / 750 | 1,228 / 3,000 |
+| 100 ms | 150 / 150 | 375 / 375 | 750 / 750 | 2,898 / 3,000 |
+
+At 200/s with the new timer, **all 30 sampled Alpha IDs were visible within two seconds while 102 other IDs were rejected**. Sampling tells us about latency for those IDs. Reconciliation measures delivery across the run. At 10/s, the shorter timer cost 76 inserts versus 24 with the original timer for the same delivered load. The 100/s paired result is a tested point on this machine. These short checks cannot establish a sustainable maximum.
 
 ## Failure and recovery
 
@@ -49,13 +95,13 @@ Each trial used a fresh log volume, a five-second warm-up, 60 seconds at 1,000 e
 | 3 | 50 | 50 | 1,200 | 120 / 120 | 106.5 ms | 0 / 0 |
 | 4 | 500 | 500 | 120 | 120 / 120 | 504.3 ms | 0 / 0 |
 
-**Decision.** Prefer the 500-event cap for this sustained ingestion workload. It used 90% fewer inserts and all 240 sampled events for that setting met the two-second goal. The extra visibility delay matters for interactive use. Keep the separate low-rate demo profile at 50 events with a 500 ms timeout. This experiment bypasses the Go sender and cannot establish maximum throughput.
+**Decision.** Prefer the 500-event cap for this sustained ingestion workload. It used 90% fewer inserts and all 240 sampled events for that setting met the two-second goal. The extra visibility delay matters for interactive use. The demo then used 50 events with a 500 ms timeout. The [subsequent redirect trials](#redirect-delivery-under-load) changed that timeout to 100 ms. This experiment bypasses the Go sender and cannot establish maximum throughput.
 
-During a separate noisy-neighbor check, Alpha increased from 10 to 100 redirects per second. Beta continued at ten redirects and two searches per second. Its search p95 moved from 6.62 to 6.63 ms with zero errors in 120 searches per phase. This pair of observations gives no reason to tighten the current query limit. Repeat at increasing loads to locate contention.
+During a separate noisy-neighbor check, Alpha increased from 10 to 100 redirects per second. Beta continued at ten redirects and two searches per second. Its search p95 moved from 6.62 to 6.63 ms with zero errors in 120 searches per phase. That experiment only measured client behavior. It could miss rejected access logs. The revised comparison includes sender outcomes and stored IDs for each project.
 
 ## Reproduce the evidence
 
-Use `make up` followed by `make traffic` for the incident. Use `make recovery` and `make bench` for the other experiments. Inspect the local reports referenced in the [runbook](runbook.md). All measurements above come from full-length runs.
+Use `make up` followed by `make traffic` for the incident. Use `make recovery` for outages, `make delivery` for redirect delivery and `make bench` for the synthetic comparison and its two redirect phases. Inspect the local reports referenced in the [runbook](runbook.md). The short overload checks are labeled separately.
 
 **Original run limits.** Both full verifiers wrote passing reports before a mid-run change to the launcher caused the parent shells to exit with errors. The following identifiers refer to those original measurements. Full-length reruns with the final launcher are recorded separately below.
 

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
 )
 
 var bounds = [...]float64{.01, .025, .05, .1, .25, .5, 1, 1.5, 2}
@@ -62,7 +62,8 @@ func (s *statistics) timeout(store string) {
 }
 
 func (s *statistics) evidence(r incident.Report) {
-	if r.Logs.Reason == "timeout" {
+	// Count each affected store once per request, even if both log reads timed out.
+	if r.Logs.Reason == "timeout" || r.Logs.ExamplesReason == "timeout" {
 		s.timeout("clickhouse")
 	}
 	if r.Metrics.Reason == "timeout" {

@@ -99,7 +99,7 @@ sinks:
     batch:
       max_events: ${BATCH_EVENTS:-50}
       max_bytes: 4194304
-      timeout_secs: ${BATCH_SECONDS:-0.5}
+      timeout_secs: ${BATCH_SECONDS:-0.1}
     request:
       timeout_secs: 15
       retry_attempts: 1

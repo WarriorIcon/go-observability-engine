@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"time"
 
-	"go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
 )
 
 // Event omits the opaque benchmark payload and all transport metadata.

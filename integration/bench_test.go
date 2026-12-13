@@ -239,16 +239,11 @@ func compareTrials(t *testing.T, id string) {
 			}
 		}
 	}
-	var comparison []map[string]any
+	var comparison []json.RawMessage
 	for _, rate := range []int{10, 100} {
-		var drive struct {
-			Results map[string]json.RawMessage `json:"results"`
-		}
-		benchRead(t, fmt.Sprintf("%s-alpha-%d", id, rate), &drive)
-		if drive.Results["beta_search"] == nil || drive.Results["alpha_redirect"] == nil {
-			t.Fatal("missing workload evidence")
-		}
-		comparison = append(comparison, map[string]any{"alpha_target_rps": rate, "beta_search_rps": 2, "results": drive.Results})
+		var raw json.RawMessage
+		benchRead(t, fmt.Sprintf("%s-alpha-%d-delivery", id, rate), &raw)
+		comparison = append(comparison, raw)
 	}
 	decision := chooseTrial(pairs[0], pairs[1])
 	if *benchQuick {

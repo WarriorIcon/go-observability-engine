@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
 )
 
 func TestCoverageRejectsGapsAndResets(t *testing.T) {

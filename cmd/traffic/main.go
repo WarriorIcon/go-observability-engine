@@ -24,7 +24,7 @@ type settings struct {
 	alice, ben                   string
 	duration                     time.Duration
 	rps, betaRPS, fault, search  int
-	unknown, allowErrors         bool
+	unknown, allowErrors, sample bool
 	seed                         int64
 }
 
@@ -58,6 +58,8 @@ func run(args []string) error {
 	flags.StringVar(&c.dir, "reports", "/reports", "local evidence directory")
 	switch mode {
 	case "drive":
+		flags.BoolVar(&c.sample, "sample-delivery", false, "probe two redirect IDs per project per second for visibility")
+		flags.Int64Var(&c.seed, "seed", 1, "repeatable sample selection")
 		flags.DurationVar(&c.duration, "duration", time.Minute, "traffic duration")
 		flags.IntVar(&c.rps, "rps", 10, "Alpha redirects/s, zero disables")
 		flags.IntVar(&c.betaRPS, "beta-rps", 10, "Beta redirects/s, zero disables")
@@ -80,6 +82,9 @@ func run(args []string) error {
 		c.betaRPS < 0 || c.betaRPS > 1000 || c.fault < 0 || c.search < 0 || c.search > 100 ||
 		(c.unknown && c.fault > 0) || (mode == "drive" && c.rps > 1000) {
 		return errors.New("invalid duration, rate or combination of faults")
+	}
+	if c.sample && (c.duration%time.Second != 0 || c.rps < 2 || c.betaRPS < 2 || c.alice == "" || c.ben == "") {
+		return errors.New("delivery sampling needs whole seconds, both credentials and at least two redirects per second per project")
 	}
 	if (mode == "demo" || c.search > 0) && c.ben == "" ||
 		(mode == "demo" || mode == "bench") && c.alice == "" {

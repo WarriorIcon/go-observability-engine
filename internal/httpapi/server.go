@@ -11,10 +11,10 @@ import (
 	"net/url"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/dashboard"
-	"go-observability-engine/internal/incident"
-	"go-observability-engine/internal/logsearch"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/dashboard"
+	"github.com/WarriorIcon/go-observability-engine/internal/incident"
+	"github.com/WarriorIcon/go-observability-engine/internal/logsearch"
 )
 
 type LogSearcher interface {

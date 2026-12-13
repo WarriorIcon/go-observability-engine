@@ -4,10 +4,11 @@ package incident
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
-	"go-observability-engine/internal/access"
-	"go-observability-engine/internal/logsearch"
+	"github.com/WarriorIcon/go-observability-engine/internal/access"
+	"github.com/WarriorIcon/go-observability-engine/internal/logsearch"
 )
 
 const (
@@ -82,11 +83,14 @@ type Database struct {
 	LastScrape *time.Time `json:"last_scrape"`
 }
 
+// Logs reports delivery freshness separately from the examples query.
+// Examples is nil on failure and an empty slice on a successful search with no matches.
 type Logs struct {
-	State         string            `json:"state"`
-	Reason        string            `json:"reason,omitempty"`
-	LastHeartbeat *time.Time        `json:"last_heartbeat"`
-	Examples      []logsearch.Event `json:"examples"`
+	State          string            `json:"state"`
+	Reason         string            `json:"reason,omitempty"`
+	LastHeartbeat  *time.Time        `json:"last_heartbeat"`
+	Examples       []logsearch.Event `json:"examples"`
+	ExamplesReason string            `json:"examples_reason,omitempty"`
 }
 
 // HasEvidence includes observed failures, a known zero count and historical
@@ -106,7 +110,8 @@ type Observations struct {
 }
 
 type LogReader interface {
-	Evidence(context.Context, logsearch.Query) ([]logsearch.Event, *time.Time, error)
+	Examples(context.Context, logsearch.Query) ([]logsearch.Event, error)
+	Heartbeat(context.Context, logsearch.Query) (*time.Time, error)
 }
 
 type MetricsReader interface {
@@ -124,25 +129,27 @@ func (s Service) Investigate(ctx context.Context, scope access.Scope, window Win
 		result.Partial = true
 		result.Metrics = Metrics{State: "unavailable", Reason: "invalid_window"}
 		result.Database = Database{State: "unknown", Reason: "invalid_window"}
-		result.Logs = Logs{State: "unavailable", Reason: "invalid_window"}
+		result.Logs = Logs{State: "unavailable", Reason: "invalid_window", ExamplesReason: "invalid_window"}
 		return result
 	}
-	// Sibling contexts isolate a dependency failure while honoring client cancellation.
-	logsReady := make(chan Logs, 1)
-	go func() {
-		read, cancel := context.WithTimeout(ctx, ReadTimeout)
-		defer cancel()
-		rows, heartbeat, err := s.Events.Evidence(read, logsearch.Query{
-			Scope: scope, Service: "shortener", Start: window.Start, End: window.End,
-		})
-		logsReady <- classifyLogs(window.End, rows, heartbeat, err)
-	}()
+	// A slow query must not consume another query's budget. All three reads
+	// share a deadline and client cancellation, but each can fail independently.
 	read, cancel := context.WithTimeout(ctx, ReadTimeout)
+	defer cancel()
+	q := logsearch.Query{Scope: scope, Service: result.Service, Start: window.Start, End: window.End}
+	var rows []logsearch.Event
+	var beat *time.Time
+	var rowsErr, beatErr error
+	var logs sync.WaitGroup
+	logs.Go(func() { rows, rowsErr = s.Events.Examples(read, q) })
+	logs.Go(func() { beat, beatErr = s.Events.Heartbeat(read, q) })
 	samples, err := s.Counters.Observe(read, scope, window)
-	cancel()
+	logs.Wait()
+
 	result.Metrics, result.Database = classifyMetrics(window.End, samples, err)
-	result.Logs = <-logsReady
-	result.Partial = result.Metrics.State != "current" || result.Database.State == "unknown" || result.Logs.State != "current"
+	result.Logs = classifyLogs(window.End, rows, rowsErr, beat, beatErr)
+	result.Partial = result.Metrics.State != "current" || result.Database.State == "unknown" ||
+		result.Logs.State != "current" || result.Logs.Examples == nil
 	return result
 }
 
@@ -157,19 +164,29 @@ func fresh(end time.Time, observed *time.Time) bool {
 	return observed != nil && !observed.After(end) && end.Sub(*observed) <= MaxAge
 }
 
-func classifyLogs(end time.Time, examples []logsearch.Event, heartbeat *time.Time, err error) Logs {
-	if err != nil {
-		return Logs{State: "unavailable", Reason: readReason(err)}
+func classifyLogs(end time.Time, examples []logsearch.Event, examplesErr error, heartbeat *time.Time, heartbeatErr error) Logs {
+	var logs Logs
+	switch {
+	case examplesErr != nil:
+		logs.ExamplesReason = readReason(examplesErr)
+	case examples == nil:
+		logs.Examples = []logsearch.Event{}
+	default:
+		logs.Examples = examples
 	}
-	if examples == nil {
-		examples = []logsearch.Event{}
+
+	if heartbeatErr != nil {
+		logs.State, logs.Reason = "unavailable", readReason(heartbeatErr)
+		return logs
 	}
-	logs := Logs{State: "current", Examples: examples, LastHeartbeat: heartbeat}
-	if !fresh(end, heartbeat) {
+	logs.LastHeartbeat = heartbeat
+	switch {
+	case heartbeat == nil:
+		logs.State, logs.Reason = "stale", "heartbeat_missing"
+	case !fresh(end, heartbeat):
 		logs.State, logs.Reason = "stale", "heartbeat_expired"
-		if heartbeat == nil {
-			logs.Reason = "heartbeat_missing"
-		}
+	default:
+		logs.State = "current"
 	}
 	return logs
 }

@@ -6,6 +6,7 @@ if [[ "${COMPOSE_PROJECT_NAME:-}" != goobs-bench || "${lab_dir:-}" != .lab/bench
 fi
 bench_reset() {
   [[ "$COMPOSE_PROJECT_NAME" == goobs-bench && "$lab_dir" == .lab/bench ]] || return 2
+  stop_workload
   dc down --volumes --timeout 10
 }
 
@@ -36,6 +37,12 @@ build
 trap bench_reset EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+source zarf/scripts/delivery.sh
+if [[ "$action" == delivery ]]; then
+  delivery_matrix
+  exit 0
+fi
+
 export BATCH_SECONDS=1
 for round in 1 2; do
   for limit in 50 500; do
@@ -56,19 +63,10 @@ for round in 1 2; do
 done
 
 # Separate workload. Change only Alpha's redirect rate. Beta's search rate stays fixed.
-bench_reset
-export BATCH_EVENTS=50 BATCH_SECONDS=0.5
-start
-bench_wait_vector
-traffic drive -run-id "$series-prime" -duration "${warm}s"
+local_flush_ms=100
+delivery_start "$local_flush_ms" "$series"
 for rate in 10 100; do
-  trial="$series-alpha-$rate"
-  traffic drive -run-id "$trial" -duration "${duration}s" -rps "$rate" \
-    -beta-rps 10 -beta-search-rps 2 -allow-errors
-  for project in alpha beta; do
-    dc exec -T "url-shortener-$project" wget -qO- http://127.0.0.1:8080/metrics > "$lab_dir/reports/$trial-$project.prom"
-  done
-  dc exec -T logapi wget -qO- http://127.0.0.1:9090/metrics > "$lab_dir/reports/$trial-logapi.prom"
+  delivery_trial "$series-alpha-$rate" "$rate" "$local_flush_ms" "$duration" 1
 done
 verify Bench -bench-id "$series" -bench-quick="$quick"
 echo "Comparison written to $lab_dir/reports/$series-comparison.json"

@@ -28,9 +28,11 @@ A shortener error cannot tell us if anyone else can reach PostgreSQL. Reuse Vect
 
 **Revisit when** we need richer database diagnostics or a monitoring path independent of Vector.
 
-### ADR 04 · Direct delivery with bounded loss
+### ADR 04 · Direct delivery with bounded buffering
 
 Protect redirect latency with a bounded sender and Vector batching. Defer Pub/Sub while losing access logs under explicit overload is acceptable.
+
+**Updated 13 December 2026.** Set the local Vector timer to 100 ms with a 50-event cap. Two workers per shortener can each have ten events awaiting acknowledgement. Even both shorteners together can have only 40 in flight under normal delivery. The timer controls flushing. At 500 ms a busy shortener can send roughly 40 events/s before overhead. A larger queue would postpone rejection without fixing this limit. [Paired trials](results.md#redirect-delivery-under-load) justified the extra inserts at 100 ms. Revisit if merge pressure, query latency or CPU costs rise during longer runs.
 
 **Trade-off.** Memory queues disappear on process loss. Retries can duplicate records and a timeout can leave delivery uncertain.
 
@@ -40,7 +42,9 @@ Protect redirect latency with a bounded sender and Vector batching. Defer Pub/Su
 
 A separate counter path preserves the error fraction when logs fail. Time-range searches and time-series calculations each have a suitable store. Computing everything from logs would tie both answers to one delivery path.
 
-**Trade-off.** Two systems to operate and two different notions of freshness.
+**Updated 13 December 2026.** Query 5xx examples, heartbeat and metrics concurrently under a one-second deadline. Preserve each successful result. A fresh heartbeat confirms one delivery and cannot establish completeness.
+
+**Trade-off.** Two systems have different freshness signals. Each report can issue two concurrent ClickHouse queries, increasing peak read concurrency.
 
 **Revisit when** measured cost or missed query targets justify changing the storage layout or consolidating it.
 
@@ -48,7 +52,7 @@ A separate counter path preserves the error fraction when logs fail. Time-range 
 
 Use shared Go logic over bounded queries so HTML and JSON report the same evidence. Use private demo accounts. Defer a separate TypeScript client, GraphQL edge and gRPC boundary until a consumer needs them.
 
-**Updated 13 December 2026.** A live report alone hides recovered incidents. A separate [VictoriaMetrics range query](../internal/victoriametrics/history.go) locates completed minutes with observed 5xx responses over 24 hours. The browser checks history about once a minute while active. Selecting a minute runs the standard report with full evidence checks. This keeps the history read off the five-second refresh path and lets the report work if history fails.
+**Updated 13 December 2026.** A live report alone hides recovered incidents. A separate [VictoriaMetrics range query](../internal/victoriametrics/history.go) locates completed minutes with observed 5xx responses over 24 hours. The browser checks history about once a minute while active. Selecting a minute runs the standard report with full evidence checks. History can fail independently of the live report. A logged 5xx can fall between counter scrapes, so the dashboard identifies that evidence separately and computes the rate only from counters.
 
 **Trade-off.** The team owns authorization and presentation. Basic authentication and trusted inputs apply only to the isolated demo.
 
@@ -67,6 +71,8 @@ The test, recovery, benchmark and GCP launchers use the base Compose definition 
 ### ADR 08 · Compose first, optional Terraform host replacement
 
 Make the core project reproducible without a cloud account. Reuse the stack on one Compute Engine VM for the persistence test. Defer Kubernetes and clustering.
+
+**Updated 13 December 2026.** Start the shorteners before monitoring so a collector outage cannot block startup. Early logs may be lost. Stop producers first to let senders drain. The [VM helper](../zarf/gcp/host.sh) records both readiness times and runs Go containers as `65532:65532`. Provisioning stays privileged.
 
 **Trade-off.** One host is one failure domain. A host replacement measures downtime and data retention. It cannot demonstrate high availability.
 
