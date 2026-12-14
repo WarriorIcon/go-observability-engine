@@ -36,6 +36,9 @@ func TestErrorMinutes(t *testing.T) {
 			t.Errorf("unexpected history query %s", r.URL)
 		}
 		expr := q.Get("query")
+		if strings.Contains(expr, "shortener-app") {
+			t.Errorf("application counters leaked into history: %s", expr)
+		}
 		const scope = `project_id="beta",job="shortener",service="shortener"`
 		for _, part := range []string{
 			`redirect_requests_total{` + scope + `,status_class="5xx"}`, `up{` + scope + `}`,
@@ -61,6 +64,7 @@ func TestErrorMinutes(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("invalid query reached VictoriaMetrics")
 	}
+	reader.SharedWorkload = true
 	got, err := reader.ErrorMinutes(t.Context(), scope, w)
 	want := []incident.ErrorMinute{{End: end, ServerErrors: 47}}
 	if err != nil || calls.Load() != 1 || !slices.Equal(got, want) {

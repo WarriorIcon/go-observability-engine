@@ -12,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,12 +32,55 @@ type demoProject struct {
 	Live          incident.Metrics `json:"live_counters"`
 	LiveURL       string           `json:"live_url"`
 	HistoricalURL string           `json:"historical_url"`
-	Expected      int              `json:"expected_ids"`
-	Stored        int              `json:"physical_rows"`
-	Missing       int              `json:"missing_ids"`
-	Extra         int              `json:"extra_copies"`
-	Unexpected    int              `json:"unexpected_ids"`
-	ids           bytes.Buffer
+	demoStream                     // Keep the primary access stream at the original JSON paths.
+	App           *demoStream      `json:"application,omitempty"`
+}
+
+type demoStream struct {
+	Expected   int `json:"expected_ids"`
+	Stored     int `json:"physical_rows"`
+	Missing    int `json:"missing_ids"`
+	Extra      int `json:"extra_copies"`
+	Unexpected int `json:"unexpected_ids"`
+	ids        bytes.Buffer
+}
+
+var demoEventID = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,192}$`)
+
+func (p *demoProject) record(status int, event, app string) error {
+	if !demoEventID.MatchString(event) {
+		return fmt.Errorf("missing or malformed access-event ID")
+	}
+	if p.App != nil && status != 503 {
+		if !demoEventID.MatchString(app) || app == event {
+			return fmt.Errorf("invalid application receipt for forwarded request")
+		}
+		fmt.Fprintln(&p.App.ids, app)
+		p.App.Expected++
+	} else if app != "" {
+		return fmt.Errorf("unexpected application receipt")
+	}
+	fmt.Fprintln(&p.ids, event)
+	p.Expected++
+	return nil
+}
+
+func (p *demoProject) streams() map[string]*demoStream {
+	streams := map[string]*demoStream{"shortener": &p.demoStream}
+	if p.App != nil {
+		streams["shortener-app"] = p.App
+	}
+	return streams
+}
+
+func (s *demoStream) reconcile(stored []byte) error {
+	var stats trialStats
+	stats.Traffic.Sent = s.Expected
+	if err := stats.reconcile(s.ids.Bytes(), stored); err != nil {
+		return err
+	}
+	s.Stored, s.Missing, s.Extra, s.Unexpected = stats.Physical, stats.Missing, stats.Duplicates, stats.Unexpected
+	return nil
 }
 
 // TestDemo keeps client outcomes, sampled counters and access-event delivery
@@ -61,6 +105,11 @@ func TestDemo(t *testing.T) {
 	}
 	start := run.FaultEnd.Add(-time.Minute)
 	projects := map[string]*demoProject{"alpha": {}, "beta": {}}
+	if os.Getenv("SHARED_WORKLOAD") == "1" {
+		for _, p := range projects {
+			p.App = &demoStream{}
+		}
+	}
 	f, err := os.Open("/reports/" + id + ".ndjson")
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +123,7 @@ func TestDemo(t *testing.T) {
 			Project     string  `json:"project_id"`
 			Run         string  `json:"run_id"`
 			Event       string  `json:"event_id"`
+			AppEvent    string  `json:"app_event_id"`
 			Elapsed     float64 `json:"elapsed_ms"`
 			Kind, Error string
 			Status      int
@@ -91,11 +141,9 @@ func TestDemo(t *testing.T) {
 		}
 		switch event.Kind {
 		case "redirect":
-			if event.Event == "" {
-				t.Fatal("missing expected access-event ID")
+			if err := p.record(event.Status, event.Event, event.AppEvent); err != nil {
+				t.Fatalf("%s: %v", event.Project, err)
 			}
-			fmt.Fprintln(&p.ids, event.Event)
-			p.Expected++
 			if !event.Scheduled.Before(start) && event.Scheduled.Before(run.FaultEnd) {
 				p.Scheduled++
 				if event.Status == 503 {
@@ -147,6 +195,9 @@ func TestDemo(t *testing.T) {
 		if p.Expected != 1500 || p.Scheduled != 600 || p.Failures != want {
 			t.Errorf("%s: %d requests, %d scheduled during fault, %d 503s", project, p.Expected, p.Scheduled, p.Failures)
 		}
+		if p.App != nil && p.App.Expected != 1500-want {
+			t.Errorf("%s: got %d application receipts, expected %d", project, p.App.Expected, 1500-want)
+		}
 		if p.Scheduled > 0 {
 			p.ClientPercent = 100 * float64(p.Failures) / float64(p.Scheduled)
 		}
@@ -167,8 +218,15 @@ func TestDemo(t *testing.T) {
 				report.Metrics.Total == nil || report.Logs.State != "current" {
 				t.Errorf("%s %s: incomplete evidence", project, mode)
 			}
+			if p.App != nil {
+				app := report.ApplicationMetrics
+				if report.MetricsSource != "edge" || app == nil || app.ServerErrors == nil || *app.ServerErrors != 0 ||
+					(mode == "historical" && (app.Total == nil || *app.Total <= 0)) {
+					t.Errorf("%s %s: expected separate edge evidence and no app failures", project, mode)
+				}
+			}
 			for _, e := range report.Logs.Examples {
-				if e.Project != project || e.RunID != id || e.Status == nil || *e.Status != 503 || e.Reason != "test_fault" {
+				if e.Project != project || e.RunID != id || e.Status == nil || *e.Status != 503 || e.Reason != "test_fault" || e.AppEventID != "" {
 					t.Errorf("%s %s: unexpected error example %s", project, mode, e.EventID)
 				}
 			}
@@ -194,16 +252,15 @@ func TestDemo(t *testing.T) {
 	for {
 		pending := false
 		for project, p := range projects {
-			stored := benchSQL(t, `SELECT event_id, count() FROM lab.events
-WHERE project_id={project:String} AND service='shortener' AND kind='access' AND run_id={run:String}
-GROUP BY event_id FORMAT TabSeparated`, url.Values{"project": {project}, "run": {id}})
-			var stats trialStats
-			stats.Traffic.Sent = p.Expected
-			if err := stats.reconcile(p.ids.Bytes(), stored); err != nil {
-				t.Fatal(err)
+			for service, stream := range p.streams() {
+				stored := benchSQL(t, `SELECT event_id, count() FROM lab.events
+WHERE project_id={project:String} AND service={service:String} AND kind='access' AND run_id={run:String}
+GROUP BY event_id FORMAT TabSeparated`, url.Values{"project": {project}, "run": {id}, "service": {service}})
+				if err := stream.reconcile(stored); err != nil {
+					t.Fatalf("%s/%s: %v", project, service, err)
+				}
+				pending = pending || stream.Missing > 0
 			}
-			p.Stored, p.Missing, p.Extra, p.Unexpected = stats.Physical, stats.Missing, stats.Duplicates, stats.Unexpected
-			pending = pending || p.Missing > 0
 		}
 		if !pending || time.Since(run.End) >= 60*time.Second {
 			break
@@ -211,18 +268,58 @@ GROUP BY event_id FORMAT TabSeparated`, url.Values{"project": {project}, "run": 
 		time.Sleep(time.Second)
 	}
 	for project, p := range projects {
-		if p.Missing != 0 || p.Unexpected != 0 {
-			t.Errorf("%s missing=%d unexpected=%d", project, p.Missing, p.Unexpected)
+		for service, stream := range p.streams() {
+			if stream.Missing != 0 || stream.Unexpected != 0 || (p.App != nil && stream.Extra != 0) {
+				t.Errorf("%s/%s missing=%d unexpected=%d extra=%d", project, service, stream.Missing, stream.Unexpected, stream.Extra)
+			}
 		}
 	}
-	benchSave(t, id+"-verified.json", map[string]any{
+	shared := projects["alpha"].App != nil
+	var inserts []byte
+	if shared && !t.Failed() {
+		// Count all successful writer inserts in the same fixed interval, including heartbeats.
+		benchSQL(t, "SYSTEM FLUSH LOGS", nil)
+		inserts = benchSQL(t, `SELECT count() FROM system.query_log
+WHERE type='QueryFinish' AND query_kind='Insert' AND user='writer' AND is_initial_query=1
+  AND query_start_time_microseconds >= fromUnixTimestamp64Micro({lo:Int64})
+  AND query_start_time_microseconds < fromUnixTimestamp64Micro({hi:Int64})`, url.Values{
+			"lo": {strconv.FormatInt(run.Start.UnixMicro(), 10)}, "hi": {strconv.FormatInt(run.End.UnixMicro(), 10)}})
+	}
+	verified := map[string]any{
 		"run_id": id, "verified_at": time.Now().UTC(), "fault_start": start, "fault_end": run.FaultEnd,
 		"beta_api_requests": len(timings), "beta_api_p95_ms": p95, "projects": projects,
-		"fault_capture": capturedFault, "replay_capture": capturedReplay, "pass": !t.Failed(),
-	})
+		"fault_capture": capturedFault, "replay_capture": capturedReplay,
+	}
+	count, err := finalizeDemo(verified, !t.Failed(), shared, inserts)
+	if err != nil {
+		t.Error(err)
+	}
+	benchSave(t, id+"-verified.json", verified)
 	if !t.Failed() {
+		if shared {
+			fmt.Printf("ClickHouse writer · %d inserts in 150s (%.2f/s, including heartbeats)\n", count, float64(count)/150)
+		}
 		printReplay(os.Stdout, projects, os.Getenv("GRAFANA_DASHBOARD_URL"), run.Start, run.End)
 	}
+}
+
+// Only publish a passing report after all required measurements are available.
+func finalizeDemo(report map[string]any, checksPassed, shared bool, inserts []byte) (int, error) {
+	report["pass"] = false
+	if !checksPassed {
+		return 0, nil
+	}
+	var count int
+	if shared {
+		n, err := strconv.Atoi(strings.TrimSpace(string(inserts)))
+		if err != nil || n < 1 {
+			return 0, fmt.Errorf("missing ClickHouse insert measurement")
+		}
+		count = n
+		report["writer_inserts"] = n
+	}
+	report["pass"] = true
+	return count, nil
 }
 
 // Show comparable windows only after the incident and both event streams have been verified.
@@ -231,6 +328,10 @@ func printReplay(out io.Writer, projects map[string]*demoProject, grafana string
 	for _, project := range []string{"alpha", "beta"} {
 		p := projects[project]
 		fmt.Fprintf(out, "  %-6s %d of %d requests returned 503\n         %s\n", project, p.Failures, p.Scheduled, p.HistoricalURL)
+		if p.App != nil {
+			fmt.Fprintf(out, "         Edge %d/%d IDs (%d extra copies) · App %d/%d IDs (%d extra copies)\n",
+				p.Expected-p.Missing, p.Expected, p.Extra, p.App.Expected-p.App.Missing, p.App.Expected, p.App.Extra)
+		}
 	}
 	if grafana != "" {
 		fmt.Fprintf(out, "  Grafana · full traffic run\n         %s?from=%d&to=%d\n", grafana, start.UnixMilli(), end.UnixMilli())

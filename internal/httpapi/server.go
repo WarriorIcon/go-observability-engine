@@ -196,11 +196,16 @@ func (s *Server) errorMinutes(w http.ResponseWriter, r *http.Request, req reques
 	if minutes == nil {
 		minutes = []incident.ErrorMinute{}
 	}
+	source := ""
+	if s.incidents.SharedWorkload {
+		source = "edge"
+	}
 	return respond(w, 200, struct {
-		Project string                 `json:"project_id"`
-		Through time.Time              `json:"through"`
-		Minutes []incident.ErrorMinute `json:"minutes"`
-	}{req.scope.Project(), window.End.Truncate(time.Minute), minutes})
+		Project       string                 `json:"project_id"`
+		MetricsSource string                 `json:"metrics_source,omitempty"`
+		Through       time.Time              `json:"through"`
+		Minutes       []incident.ErrorMinute `json:"minutes"`
+	}{req.scope.Project(), source, window.End.Truncate(time.Minute), minutes})
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request, req request) int {
@@ -228,7 +233,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, req request) int
 	}
 	filter := logsearch.Query{Scope: req.scope, Service: q.Get("service"), Start: *start, End: *end,
 		Deployment: q.Get("deployment"), EventID: r.PathValue("id")}
-	if err := filter.Validate(); err != nil {
+	if err := filter.Validate(); err != nil || (filter.Service == "shortener-app" && !s.incidents.SharedWorkload) {
 		return fail(w, 400, "invalid_query")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), incident.ReadTimeout)

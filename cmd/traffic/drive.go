@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ type observation struct {
 	Time       time.Time       `json:"ts"`
 	Request    string          `json:"request_id,omitempty"`
 	Event      string          `json:"event_id,omitempty"`
+	AppEvent   string          `json:"app_event_id,omitempty"`
 	Expected   int             `json:"expected_status"`
 	Status     int             `json:"status"`
 	Elapsed    float64         `json:"elapsed_ms"`
@@ -47,8 +49,11 @@ type driveReport struct {
 	APIPass  *bool              `json:"api_pass,omitempty"`
 }
 
-func seed(client *http.Client, base, project string) (string, error) {
+func (c settings) createLink(client *http.Client, base, project string) (string, error) {
 	payload := `{"destination":"https://example.com/` + project + `"}`
+	if c.demoToken != "" {
+		payload = `{"url":"https://example.com/` + project + `"}`
+	}
 	req, err := http.NewRequest("POST", base+"/links", strings.NewReader(payload))
 	if err != nil {
 		return "", err
@@ -78,13 +83,39 @@ func (c settings) route(project, code string, sequence int, offset time.Duration
 	return code, 307
 }
 
-func redirect(client *http.Client, base, code string, sequence int, o observation) observation {
+var eventID = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,192}$`)
+
+// The edge owns the injected fault. Only forwarded requests have a second
+// receipt from the app. Never copy malformed response headers into reports.
+func (o *observation) receipts(headers http.Header, fault bool) {
+	edge := headers.Values("X-Edge-Event-ID")
+	app := headers.Values("X-Event-ID")
+	switch {
+	case len(edge) != 1 || !eventID.MatchString(edge[0]):
+		o.Error = "invalid_edge_event_id"
+	case fault && len(app) != 0:
+		o.Error = "unexpected_app_event_id"
+	case !fault && (len(app) != 1 || !eventID.MatchString(app[0]) || app[0] == edge[0]):
+		o.Error = "invalid_app_event_id"
+	default:
+		o.Event = edge[0]
+		if !fault {
+			o.AppEvent = app[0]
+		}
+	}
+}
+
+func (c settings) redirect(client *http.Client, base, code string, sequence int, o observation) observation {
 	o.Request = fmt.Sprintf("req-%04d", sequence)
-	o.Event = o.Run + "-access-" + o.Request
 	req, err := http.NewRequest("GET", base+"/r/"+code, nil)
 	if err != nil {
 		o.Error = "invalid_request"
 		return o
+	}
+	if c.demoToken != "" {
+		req.Header.Set("X-Demo-Token", c.demoToken)
+	} else {
+		o.Event = o.Run + "-access-" + o.Request
 	}
 	req.Header.Set("X-Run-ID", o.Run)
 	req.Header.Set("X-Request-ID", o.Request)
@@ -98,6 +129,8 @@ func redirect(client *http.Client, base, code string, sequence int, o observatio
 		o.Error = "unexpected_status"
 	case status == 307 && headers.Get("Location") != "https://example.com/"+o.Project:
 		o.Error = "wrong_destination"
+	case c.demoToken != "":
+		o.receipts(headers, code == "__fault")
 	case headers.Get("X-Event-ID") != o.Event:
 		o.Error = "wrong_event_id"
 	}
@@ -184,7 +217,7 @@ func drive(c settings, client *http.Client, raw io.Writer, demo bool) (*driveRep
 			active = i < c.requests
 		} // A single request needs only Alpha.
 		if active && !(c.unknown && t.project == "alpha") {
-			code, err := seed(client, t.base, t.project)
+			code, err := c.createLink(client, t.base, t.project)
 			if err != nil {
 				return nil, err
 			}
@@ -199,7 +232,7 @@ func drive(c settings, client *http.Client, raw io.Writer, demo bool) (*driveRep
 	send := func(t target, seq int, slot time.Time) observation {
 		code, want := c.route(t.project, t.code, seq, slot.Sub(start), demo)
 		o := observation{Kind: "redirect", Run: c.id, Project: t.project, Scheduled: slot.UTC(), Expected: want}
-		return redirect(client, t.base, code, seq, o)
+		return c.redirect(client, t.base, code, seq, o)
 	}
 	if c.requests > 0 {
 		// A single clock gives the requested total even for odd rates and counts.
@@ -221,7 +254,7 @@ func drive(c settings, client *http.Client, raw io.Writer, demo bool) (*driveRep
 				slots := make(chan struct{}, 2)
 				schedule(start, c.duration, t.rps, func(n int, slot time.Time) {
 					o := send(t, n, slot)
-					if sampled[n-1] {
+					if sampled[n-1] && o.Event != "" {
 						// Start the clock at redirect dispatch, including the redirect itself.
 						probe := poll(c, client, slots, t.project, "shortener", o.Event, o.Time)
 						o.Visibility = &probe
@@ -265,7 +298,19 @@ func drive(c settings, client *http.Client, raw io.Writer, demo bool) (*driveRep
 	}()
 	enc := json.NewEncoder(raw)
 	var err error
+	// One consumer checks uniqueness within each tenant before writing evidence.
+	seen := map[string]map[string]bool{"alpha": {}, "beta": {}}
 	for o := range events {
+		if c.demoToken != "" && o.Kind == "redirect" && o.Error == "" {
+			ids := seen[o.Project]
+			if ids[o.Event] || ids[o.AppEvent] {
+				o.Error = "duplicate_event_id"
+			}
+			ids[o.Event] = true
+			if o.AppEvent != "" {
+				ids[o.AppEvent] = true
+			}
+		}
 		if err == nil {
 			err = enc.Encode(o)
 		}

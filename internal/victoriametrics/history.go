@@ -55,7 +55,9 @@ func (r *Reader) ErrorMinutes(ctx context.Context, scope access.Scope, w inciden
 }
 
 func historyQuery(project string) string {
-	short := fmt.Sprintf(`project_id="%s",job="shortener",service="shortener"`, project)
+	// Only customer-facing responses drive history. A forwarded request
+	// can also appear in shortener-app, but it is still one attempt.
+	short := selector(project, "shortener")
 	// Apply increase before summing replicas. Require a minute of coverage
 	// including the baseline allowance. duration_over_time skips gaps over MaxAge.
 	return fmt.Sprintf(`WITH (

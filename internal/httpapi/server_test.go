@@ -27,6 +27,7 @@ type stores struct {
 	calls                             atomic.Int32
 	logsErr, heartbeatErr, metricsErr error
 	quiet, misses, stale              bool
+	appReason                         string
 }
 
 func (s *stores) Search(_ context.Context, q logsearch.Query) ([]logsearch.Event, error) {
@@ -58,7 +59,8 @@ func (s *stores) Heartbeat(_ context.Context, q logsearch.Query) (*time.Time, er
 func (s *stores) Observe(_ context.Context, scope access.Scope, w incident.Window) (incident.Observations, error) {
 	s.calls.Add(1)
 	stamp := w.End.Add(-2 * time.Second)
-	o := incident.Observations{LastScrape: &stamp, ExporterScrape: &stamp, ProbeTime: &stamp, ExporterOK: true, ProbeOK: true}
+	o := incident.Observations{Counters: incident.Counters{LastScrape: &stamp}, ExporterScrape: &stamp, ProbeTime: &stamp, ExporterOK: true, ProbeOK: true}
+	o.Application = incident.Counters{LastScrape: &stamp, Redirects: 480, CountersReason: s.appReason}
 	if s.misses {
 		o.ClientErrors = 600
 	} else if !s.quiet {
@@ -380,5 +382,84 @@ func TestIndependentLogEvidenceWithoutMetrics(t *testing.T) {
 				t.Errorf("got HTML status %d, expected %d and %q", page.Code, test.status, test.message)
 			}
 		})
+	}
+}
+
+func TestSharedIncidentReportsAndHistory(t *testing.T) {
+	stores := new(stores)
+	api := newTestAPI(t, stores)
+	h := api.Handler()
+	legacy := get(h, path, "alice").Body.String()
+	if strings.Contains(legacy, "application_metrics") || strings.Contains(legacy, "metrics_source") {
+		t.Fatalf("shared fields in original report %s", legacy)
+	}
+	api.incidents.SharedWorkload = true
+	for _, query := range []string{"", history} {
+		body := get(h, path+query, "alice")
+		var report incident.Report
+		if err := json.Unmarshal(body.Body.Bytes(), &report); err != nil || body.Code != 200 || report.Partial ||
+			report.MetricsSource != "edge" || report.ApplicationMetrics == nil || !strings.Contains(body.Body.String(), `"application_metrics"`) ||
+			*report.Metrics.Total != 600 || *report.Metrics.ServerErrors != 120 || *report.ApplicationMetrics.Total != 480 ||
+			*report.ApplicationMetrics.ServerErrors != 0 || *report.ApplicationMetrics.ErrorFraction != 0 {
+			t.Fatalf("bad shared response %d %s", body.Code, body.Body.String())
+		}
+		html := get(h, path[3:]+query, "alice")
+		for _, fragment := range []string{`data-source="edge"`, "Edge · 5xx error rate", "600 redirect attempts", "480 attempts handled",
+			"Edge log heartbeat", "App logs have no heartbeat", "Injected at edge", "/v1/projects/alpha/logs?service=shortener-app",
+			"Edge 5xx examples"} {
+			if !strings.Contains(html.Body.String(), fragment) {
+				t.Errorf("missing %q", fragment)
+			}
+		}
+	}
+	if w := get(h, "/v1/projects/alpha/error-minutes", "alice"); w.Code != 200 || !strings.Contains(w.Body.String(), `"metrics_source":"edge"`) {
+		t.Fatal("missing history source")
+	}
+	stores.appReason = "coverage_gap"
+	w := get(h, path, "alice")
+	var report incident.Report
+	if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil || w.Code != 200 || !report.Partial ||
+		report.ApplicationMetrics == nil || report.ApplicationMetrics.Total != nil || report.ApplicationMetrics.Reason != "coverage_gap" ||
+		*report.Metrics.ServerErrors != 120 || report.Database.State != "passed" || len(report.Logs.Examples) != 1 {
+		t.Fatalf("gap not preserved %s", w.Body.String())
+	}
+	html := get(h, path[3:], "alice").Body.String()
+	if !strings.Contains(html, "Partial evidence") || !strings.Contains(html, "Count unknown · coverage gap") {
+		t.Error("missing app data should stay visible")
+	}
+	stores.appReason = "timeout"
+	get(h, path, "alice")
+	stores.metricsErr = context.DeadlineExceeded
+	get(h, path, "alice")
+	if api.stats.metricsTimeouts != 2 {
+		t.Errorf("got %d timeouts for two affected requests", api.stats.metricsTimeouts)
+	}
+}
+
+func TestAppLogsUseProjectAndQueryGuards(t *testing.T) {
+	stores := new(stores)
+	api := newTestAPI(t, stores)
+	h := api.Handler()
+	const logs = "/v1/projects/alpha/logs?service=shortener-app"
+	const lookup = "/v1/projects/alpha/logs/same?service=shortener-app"
+	if got := get(h, logs, "alice"); got.Code != 400 {
+		t.Error("app logs available without shared workload")
+	}
+	api.incidents.SharedWorkload = true
+	for _, route := range []string{logs, lookup} {
+		if got := get(h, route, "ben"); got.Code != 403 {
+			t.Errorf("foreign read for %s", route)
+		}
+		if got := get(h, route+"&start=2026-12-12T14:00:00Z", "alice"); got.Code != 400 {
+			t.Errorf("unbounded read for %s", route)
+		}
+	}
+	if stores.calls.Load() != 0 {
+		t.Fatal("denied requests reached storage")
+	}
+	for _, route := range []string{logs, lookup} {
+		if got := get(h, route, "alice"); got.Code != 200 || !strings.Contains(got.Body.String(), `"service":"shortener-app"`) {
+			t.Errorf("failed %s", route)
+		}
 	}
 }

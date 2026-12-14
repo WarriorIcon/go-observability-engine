@@ -45,6 +45,55 @@ Read `partial` even after HTTP 200. A zero total has no error rate. A null total
 | Delayed logs | Check queue age, queue depth and worker outcomes. | Inspect Vector errors and ClickHouse write latency, active parts, merges and free space. Keep client timings and the current incident JSON. |
 | 429 or slow searches | Compare concurrent reads per project and API p95. | Inspect query cost before adding readers. A global write bottleneck calls for a different fix. |
 
+## Shared image preview
+
+Use this path to validate an already-built local `go-url-shortener:local` image. The [bundled stack](../README.md#start-locally) remains the default. The preview needs Docker Compose 2.24.4 or later for overlay replacement and a local Docker daemon with the Fluentd logging driver. Run the commands in Bash on Linux or WSL 2. The test runner also uses `flock`.
+
+```bash
+docker image inspect go-url-shortener:local --format '{{.Id}}'
+make test-shared
+```
+
+The test uses only `goobs-shared-test`. It starts with fresh volumes, verifies startup before Vector, repeats schema initialization with data present, checks grant boundaries and runs the full incident. It then stops Alpha's database, verifies the linked 503 events and the failed probe, restores the database, and interrupts Vector under load. It cleans up that test project's containers and volumes on exit. The test dashboard, apps, Grafana and log receiver use loopback ports 18086, 18087–18088, 13001 and 24226 respectively. Allow several minutes.
+
+To explore interactively, stop the bundled demo first with `make down` if it is running.
+
+```bash
+make up SHORTENER_IMAGE=go-url-shortener:local
+make traffic
+make down
+```
+
+The two modes use the same browser links. `make traffic`, `make status`, `make links`, `make credentials`, `make smoke` and `make down` follow the selected running project. Shared smoke creates test links and one synthetic 503. Custom traffic flags still work. Large runs retain client timings and, in shared mode, both sets of event IDs in memory. Start with 600 attempts and check memory and disk usage before increasing the count. The original `make test`, `make recovery`, `make bench` and `make delivery` exercise the bundled path.
+
+- The interactive preview uses `goobs-shared`, private settings in `.lab/shared` and Docker's log forwarder on 127.0.0.1:24225. Keep both modes local. The preview allows HTTP and HTTPS destinations for development. Never publish the demo ports or the unauthenticated log receiver.
+- Each database starts with the local probe role. The image runs `/migrate` once per startup to create or validate its own role and schema. Existing bundled volumes are separate. Neither `make up` nor `make down` migrates or deletes existing links. Stop the preview, then run plain `make up` to return to the bundled stack.
+- The customer report uses `metrics_source: "edge"` and a separate `application_metrics` object. A linked error contains `app_event_id`. Use `/v1/projects/alpha/logs?service=shortener-app` with Alice's login for the app stream. The ordinary `shortener` stream and the error-minute history reflect the edge.
+- If counters advance but the heartbeat stalls, check that Docker can reach the loopback receiver. Inspect Grafana for producer drops and Vector errors. Only the verified incident compares the IDs of every expected event. The restart drill separately reports how many are still missing by its deadline.
+
+The image is local and the launcher never publishes it. Before switching the default, require anonymous pull by immutable digest, both projects using the same tested digest, and a clean-checkout run of `make up` and `make traffic` without registry credentials.
+
+## Standalone shortener
+
+Use this optional target to test a deployment platform. The normal demo still starts with `make up`.
+
+```bash
+docker build -f zarf/docker/Dockerfile --target standalone -t shortener:local .
+```
+
+Supply `DATABASE_URL` through the runtime's secret configuration. The PostgreSQL database needs a table `links(code text PRIMARY KEY, destination text NOT NULL)` and an application role with schema usage and `SELECT` and `INSERT` on that table. The workload needs no credentials for the monitoring system. The [test configuration](../zarf/compose/standalone.yaml) uses a disposable database prepared by the demo.
+
+| Interface | Contract |
+| --- | --- |
+| HTTP on port 8080 | `POST /links` with `{"destination":"https://example.com/docs"}`, then `GET /r/{code}` returns a 307 redirect. This API only permits HTTPS destinations on example.com. |
+| Probes | `/healthz` checks the process. `/readyz` checks database connectivity. Creating and resolving a link also tests the schema and grants. |
+| Metrics | Keep `/metrics` internal. It exposes redirect counts and local queue and write failures. |
+| Logs | Each redirect has an `X-Event-ID` matching the JSON access record on stdout. The collector must supply trusted project and deployment metadata. A full queue can drop logs. |
+
+The image starts `shortener -standalone` as a non-root user. It disables fault injection, demo headers, heartbeats, the delivery ledger and the local browser form. Only the shortener binary is included from the Go build.
+
+Run `make test` to verify the boundary. The suite creates a link before starting Vector, stops the standalone container and replays its stdout through Alpha's Vector listener. Alice must find the exact event ID through the API and Ben must get a 404 from Beta. This one-event replay uses the host Docker CLI and gives the container no Docker socket access.
+
 ## Private diagnostics
 
 ```bash

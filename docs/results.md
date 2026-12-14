@@ -133,3 +133,27 @@ All three commands exited successfully at full duration. A separate `make test` 
 | `make bench` | `bench-20261212T095153-168167` | Four 60,000-event trials had zero missing or extra copies. All 480 sampled IDs appeared within two seconds. Across two trials per setting the insert count fell from 2,400 to 240. |
 
 The stable result is the relationship between the measurements. Sampling boundaries affect counter totals. A bounded queue sheds events under sustained backpressure. Larger batches reduce insert count at the cost of visibility delay. Exact rejection and scrape counts can change with timing.
+
+## Shared shortener on Docker Desktop
+
+**14 December 2026 · `make test-shared` · `demo-20261214-164653`**. The two customers ran the same local Linux image (ID prefix `47df4407c838`) with PostgreSQL 16 and Redis disabled. Docker Desktop hosted the original regression tests and the shortened delivery matrix in separate Compose projects during parts of this run. The image ID identifies the local build. A registry digest is still pending.
+
+| Client evidence over 150 seconds | Alpha | Beta |
+| --- | ---: | ---: |
+| Redirect attempts | 1,500 | 1,500 |
+| Edge-generated 503 responses | 120 | 0 |
+| Distinct edge IDs in ClickHouse | 1,500 | 1,500 |
+| Distinct application IDs in ClickHouse | 1,380 | 1,500 |
+| Missing IDs or extra physical copies | 0 | 0 |
+
+The [incident verifier](../integration/demo_test.go) compared the two sources independently. All 120 synthetic failures occurred before forwarding. The historical app counters showed zero 5xx errors and both database probes passed. In a separate real database outage, the edge and app reported the same request with different event IDs. Alpha's probe failed, then recovered. Beta's probe continued to pass.
+
+ClickHouse recorded **139 completed writer inserts whose start time fell inside 150 seconds**, or **0.93/s**, including heartbeats. The one-second Vector timer and 500-event cap apply to each batch. Inserts can arrive faster at higher volume. This test averaged 20 client redirects/s across both customers. It cannot establish a capacity limit or a speedup over the higher-rate bundled-sender benchmark.
+
+### Interrupting the collector
+
+The [restart drill](../integration/shared_recovery_test.go) confirmed one baseline redirect and sent 200 more at 10/s while the driver stopped Vector, waited five seconds and started it again. All 201 redirects succeeded. After the bounded wait, ClickHouse contained 200 edge IDs and all 201 app IDs. The missing edge record was issued before the stop completed. All 58 requests issued while Vector was marked stopped and all 108 issued after restart had both records. No extra copies appeared.
+
+The slowest visible record took about 8.2 seconds to be observed, including polling. One subsequent customer API lookup per source took 5.7 ms for the edge and 5.4 ms for the app. These individual lookups are not percentiles. An earlier restart trial had three records missing at the deadline. Counts vary with timing. The test requires fresh evidence after restart and reports gaps without claiming lossless recovery.
+
+**Repeat on 15 December 2026** (local time, run `demo-20261214-170258` in UTC). The same Docker Desktop host and local image ran the shared checks alongside portions of the bundled demo and CI tests. All 5,880 expected access records again appeared exactly once. ClickHouse recorded 140 writer inserts in 150 seconds. In the separate restart drill all 201 redirects succeeded, but one edge record and one app record were still missing at the deadline. All 109 requests issued after restart had both records. This is why the restart test reports gaps separately from the check for resumed delivery.

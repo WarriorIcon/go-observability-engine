@@ -16,7 +16,7 @@
     {
       "id": 9,
       "title": "Shortener 5xx percentage · rolling minute",
-      "description": "Share of redirect requests that returned HTTP 5xx in the preceding 60 seconds, by project. Minutes with no requests or a failed scrape are left blank.",
+      "description": "Share of redirect requests that returned HTTP 5xx in the preceding 60 seconds, by project. Minutes with no requests or a failed scrape are left blank. The shared stack compares the customer-facing edge with requests that reached the app. The bundled demo has just one series per project.",
       "type": "timeseries",
       "gridPos": {
         "x": 0,
@@ -55,14 +55,19 @@
         {
           "refId": "A",
           "expr": "(sum by (project_id) (increase(redirect_requests_total{job=\"shortener\",status_class=\"5xx\"}[1m])) / (sum by (project_id) (increase(redirect_requests_total{job=\"shortener\"}[1m])) > 0)) and on (project_id) (min by (project_id) (min_over_time(up{job=\"shortener\"}[1m])) == 1)",
-          "legendFormat": "{{project_id}}"
+          "legendFormat": "customer {{project_id}}"
+        },
+        {
+          "refId": "B",
+          "expr": "(sum by (project_id) (increase(redirect_requests_total{job=\"shortener-app\",status_class=\"5xx\"}[1m])) / (sum by (project_id) (increase(redirect_requests_total{job=\"shortener-app\"}[1m])) > 0)) and on (project_id) (min by (project_id) (min_over_time(up{job=\"shortener-app\"}[1m])) == 1)",
+          "legendFormat": "app {{project_id}}"
         }
       ]
     },
     {
       "id": 10,
       "title": "Shortener 5xx responses · rolling minute",
-      "description": "Estimated number of HTTP 5xx responses to redirect requests in the preceding 60 seconds, by project. During make traffic, compare the spike on Alpha with Beta. Minutes with a failed scrape are left blank.",
+      "description": "Estimated number of HTTP 5xx responses to redirect requests in the preceding 60 seconds, by project. During make traffic, compare the spike on Alpha with Beta. Minutes with a failed scrape are left blank. The shared stack compares the customer-facing edge with requests that reached the app. The bundled demo has just one series per project.",
       "type": "timeseries",
       "gridPos": {
         "x": 12,
@@ -101,7 +106,12 @@
         {
           "refId": "A",
           "expr": "sum by (project_id) (increase(redirect_requests_total{job=\"shortener\",status_class=\"5xx\"}[1m])) and on (project_id) (min by (project_id) (min_over_time(up{job=\"shortener\"}[1m])) == 1)",
-          "legendFormat": "{{project_id}}"
+          "legendFormat": "customer {{project_id}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (project_id) (increase(redirect_requests_total{job=\"shortener-app\",status_class=\"5xx\"}[1m])) and on (project_id) (min by (project_id) (min_over_time(up{job=\"shortener-app\"}[1m])) == 1)",
+          "legendFormat": "app {{project_id}}"
         }
       ]
     },
@@ -163,7 +173,7 @@
     },
     {
       "id": 3,
-      "title": "Rejected events · last minute",
+      "title": "Log write failures and queue drops · last minute",
       "type": "timeseries",
       "gridPos": {
         "x": 0,
@@ -185,9 +195,25 @@
         {
           "refId": "A",
           "expr": "increase(telemetry_rejected_total[1m])",
-          "legendFormat": "{{project_id}}"
+          "legendFormat": "queue full {{project_id}}"
+        },
+        {
+          "refId": "B",
+          "expr": "increase(telemetry_unknown_total[1m])",
+          "legendFormat": "uncertain {{project_id}}"
+        },
+        {
+          "refId": "C",
+          "expr": "increase(telemetry_failed_total[1m])",
+          "legendFormat": "failed {{project_id}}"
+        },
+        {
+          "refId": "D",
+          "expr": "increase(url_shortener_log_failures_total[1m])",
+          "legendFormat": "app {{project_id}} {{reason}}"
         }
-      ]
+      ],
+      "description": "Failures at each producer. A successful local write cannot confirm storage. Application counters include all output lines."
     },
     {
       "id": 4,

@@ -5,6 +5,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 case "$1" in
   demo) port=18080 ;;
   test) port=18081 ;;
+  shared) port=18080 ;;
+  shared-test) port=18086 ;;
   recovery) port=18082 ;;
   bench) port=18083 ;;
   *) echo "Unknown project: $1" >&2; exit 2 ;;
@@ -16,7 +18,7 @@ umask 077
 mkdir -p "$lab_dir/reports"
 if [[ ! -s "$settings" ]]; then
   tmp=$(mktemp "$lab_dir/settings.XXXXXX")
-  for key in ALICE_PASSWORD BEN_PASSWORD ALPHA_ADMIN BETA_ADMIN ALPHA_APP BETA_APP ALPHA_PROBE BETA_PROBE CH_ADMIN CH_READER CH_WRITER GRAFANA_PASSWORD; do
+  for key in ALICE_PASSWORD BEN_PASSWORD ALPHA_ADMIN BETA_ADMIN ALPHA_APP BETA_APP ALPHA_PROBE BETA_PROBE CH_ADMIN CH_READER CH_WRITER GRAFANA_PASSWORD DEMO_TOKEN; do
     secret=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
     [[ ${#secret} == 48 ]]
     echo "$key=$secret" >> "$tmp"

@@ -7,7 +7,8 @@ Start with [one request](docs/architecture.md). For the browser flow, start at [
 | Change | Owner | Review question |
 | --- | --- | --- |
 | Startup, configuration, shutdown | `cmd/<program>` | Who cancels each goroutine and waits for it to finish? |
-| Redirect behavior | `cmd/shortener` and `internal/links` | Does a slow log sink delay the redirect? |
+| Shared-image edge and collection | `cmd/edge`, `zarf/compose/shared.yaml`, `zarf/compose/vector/shared.yaml` | Can the client distinguish an edge failure from an application failure? |
+| Bundled redirect behavior | `cmd/shortener` and `internal/links` | Does a slow log sink delay the redirect? |
 | Producer counters and delivery | `internal/telemetry` | Are losses, retries and unknown outcomes distinguishable? |
 | Membership, windows, evidence | `internal/access`, `internal/logsearch`, `internal/incident` | Can the rule be tested without HTTP or a database? |
 | Requests, response codes, HTML | `internal/httpapi` and `internal/dashboard` | Do HTML and JSON agree for the same scope and minute? |
@@ -29,7 +30,8 @@ For Linux or Ubuntu in WSL 2, install Go 1.25 or later, GCC and libc development
 
 1. Put a focused `Test...` in a neighboring `*_test.go`. Prove the old failure and the intended result. For a change to log visibility, include a missing record, a duplicate and another project with the same ID.
 2. Run `make unit`. It checks formatting, module integrity, the dependency graph, vet and uncached race tests. The three query-policy packages may depend on each other. The check rejects dependencies from that set into other project packages, HTTP, SQL and the PostgreSQL driver.
-3. Run `make test` before submitting. It repeats those checks and verifies the isolated Compose stack. [CI](.github/workflows/ci.yml) runs the same target. For sender and batching changes, run `make delivery` and follow the [runbook](docs/runbook.md). The separate synthetic `make bench` trials bypass the sender. Include host, run ID, competing load and limitations with new measurements.
-4. Review `git status --short --untracked-files=all`, then `git diff --cached --check` and `git diff --cached` after staging. Keep credentials, raw reports and Terraform state out of commits. Include `go.sum` and the Terraform provider lockfile when dependencies change.
+3. Run `make test` before submitting. It repeats those checks and verifies the isolated Compose stack. [CI](.github/workflows/ci.yml) runs the same target on pushes and pull requests. A manual run of **Go and Compose** also starts the bundled stack and verifies the complete incident with `make traffic`. For sender and batching changes, run `make delivery` and follow the [runbook](docs/runbook.md). The separate synthetic `make bench` trials bypass the sender. Include host, run ID, competing load and limitations with new measurements.
+4. For shared workload changes, run [`make test-shared`](docs/runbook.md#shared-image-preview) with the candidate image available locally. The ordinary CI job has no dependency on that image.
+5. Review `git status --short --untracked-files=all`, then `git diff --cached --check` and `git diff --cached` after staging. Keep credentials, raw reports and Terraform state out of commits. Include `go.sum` and the Terraform provider lockfile when dependencies change.
 
 Use short lowercase package names, descriptive filenames and standard Go initialisms such as `ID` and `URL`. Keep cancellation explicit. Distinguish a known zero count from a missing count. Explain changes to contracts in [the decisions](docs/decisions.md).

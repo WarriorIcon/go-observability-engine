@@ -56,11 +56,13 @@ override.tf.json
 # Go outputs and local multi-module workspaces.
 bin/
 /shortener
+/edge
 /logapi
 /traffic
 /check
 /cmd/shortener/shortener
 /cmd/logapi/logapi
+/cmd/edge/edge
 /cmd/traffic/traffic
 coverage.*
 *.coverprofile

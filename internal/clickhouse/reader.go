@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,10 +19,17 @@ import (
 type Reader struct {
 	URL, User, Password string
 	Client              *http.Client
+	SharedWorkload      bool
 }
 
-const base = `SELECT toUnixTimestamp64Milli(ts) AS unix_ms, project_id, service, run_id,
-event_id, request_id, deployment_id, replica_id, kind, status, reason
+const appIDPattern = `^[A-Z2-7]{26,64}$`
+
+var appID = regexp.MustCompile(appIDPattern)
+
+const columns = `SELECT toUnixTimestamp64Milli(ts) AS unix_ms, project_id, service, run_id,
+event_id, request_id, deployment_id, replica_id, kind, status, reason`
+
+const scope = `
 FROM lab.events
 WHERE project_id = {project:String} AND service = {service:String}
 AND ts >= {start:DateTime64(3, 'UTC')} AND ts < {end:DateTime64(3, 'UTC')}`
@@ -66,7 +74,14 @@ func (r *Reader) query(ctx context.Context, q logsearch.Query, m mode) ([]logsea
 		"max_bytes_to_read": {"67108864"}, "read_overflow_mode": {"throw"},
 		"max_execution_time": {"1"}, "wait_end_of_query": {"1"},
 	}
-	stmt, limit := base, 100
+	// Only edge access events use payload for the upstream response ID.
+	// Never select an opaque payload, especially on benchmark searches.
+	withAppID := r.SharedWorkload && q.Service == "shortener" && m != heartbeat
+	stmt, limit := columns, 100
+	if withAppID {
+		stmt += `, if(kind = 'access', extract(payload, '` + appIDPattern + `'), '') AS app_event_id`
+	}
+	stmt += scope
 	switch m {
 	case examples:
 		stmt += " AND status >= 500 AND status < 600"
@@ -122,6 +137,9 @@ func (r *Reader) query(ctx context.Context, q logsearch.Query, m mode) ([]logsea
 			row.TS.Before(q.Start) || !row.TS.Before(q.End) || len(rows) >= limit ||
 			(q.EventID != "" && row.EventID != q.EventID) || (q.Deployment != "" && row.Deployment != q.Deployment) {
 			return nil, errors.New("out-of-scope event")
+		}
+		if !withAppID || row.Kind != "access" || !appID.MatchString(row.AppEventID) {
+			row.AppEventID = ""
 		}
 		rows = append(rows, row.Event)
 	}

@@ -2,7 +2,7 @@
 # Configure the interactive local stack and print its browser entry points.
 export ALPHA_WEB_PORT=18084 BETA_WEB_PORT=18085
 export GRAFANA_DASHBOARD_URL=http://127.0.0.1:13000/d/engine/engine
-compose_options=(-f zarf/compose/local.yaml --profile ops)
+if [[ $scope == demo ]]; then compose_options=(-f zarf/compose/local.yaml --profile ops); fi
 
 show_shorteners() {
   cat <<EOF

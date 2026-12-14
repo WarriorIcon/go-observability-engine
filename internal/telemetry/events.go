@@ -1,4 +1,4 @@
-// Package telemetry counts redirect outcomes and sends access events and heartbeats to Vector.
+// Package telemetry counts redirect outcomes and emits access logs to stdout or Vector.
 package telemetry
 
 import (
@@ -11,21 +11,22 @@ import (
 
 // Identity comes from deployment configuration, never from an HTTP caller.
 type Identity struct {
-	ProjectID    string `json:"project_id"`
-	DeploymentID string `json:"deployment_id"`
-	ReplicaID    string `json:"replica_id"`
+	ProjectID    string `json:"project_id,omitempty"`
+	DeploymentID string `json:"deployment_id,omitempty"`
+	ReplicaID    string `json:"replica_id,omitempty"`
 }
 
 type event struct {
 	Identity
-	TS        string `json:"ts"`
-	Service   string `json:"service"`
-	RunID     string `json:"run_id"`
-	EventID   string `json:"event_id"`
-	RequestID string `json:"request_id"`
-	Kind      string `json:"kind"`
-	Reason    string `json:"reason"`
-	Status    *int   `json:"status"`
+	TS         string `json:"ts"`
+	Service    string `json:"service"`
+	RunID      string `json:"run_id"`
+	EventID    string `json:"event_id"`
+	RequestID  string `json:"request_id"`
+	Kind       string `json:"kind"`
+	Reason     string `json:"reason"`
+	Status     *int   `json:"status"`
+	AppEventID string `json:"app_event_id,omitempty"`
 }
 
 func timestamp() string {
@@ -38,7 +39,12 @@ func AccessID(runID, requestID string) string {
 
 // Access counts a completed redirect even when no logging capacity remains.
 func (s *Sender) Access(runID, requestID string, status int, reason string) {
-	id := AccessID(runID, requestID)
+	s.EdgeAccess(runID, requestID, requestID, status, reason, "")
+}
+
+// EdgeAccess keeps event identity distinct from a request ID shared across hops.
+func (s *Sender) EdgeAccess(runID, nonce, requestID string, status int, reason, appEventID string) {
+	id := AccessID(runID, nonce)
 	class := status/100 - 3
 	if class < 0 || class >= len(s.responses) {
 		// This endpoint only records 3xx, 4xx and 5xx responses.
@@ -49,7 +55,7 @@ func (s *Sender) Access(runID, requestID string, status int, reason string) {
 	s.enqueue(event{
 		Identity: s.identity, TS: timestamp(), Service: "shortener",
 		RunID: runID, RequestID: requestID, EventID: id,
-		Kind: "access", Status: &status, Reason: reason,
+		Kind: "access", Status: &status, Reason: reason, AppEventID: appEventID,
 	})
 }
 

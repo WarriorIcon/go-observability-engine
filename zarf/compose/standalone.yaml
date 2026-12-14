@@ -1,0 +1,18 @@
+# Exercise the standalone image on the isolated test network with PostgreSQL alone.
+services:
+  standalone:
+    build:
+      context: ../..
+      dockerfile: zarf/docker/Dockerfile
+      target: standalone
+    read_only: true
+    cap_drop: [ALL]
+    depends_on:
+      postgres-alpha: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgres://app:${ALPHA_APP}@postgres-alpha:5432/shortener?sslmode=disable&connect_timeout=1
+    healthcheck:
+      test: ["CMD","wget","-qO-","http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 2s
+      retries: 20

@@ -1,4 +1,4 @@
-// Queue and batch events for Vector without making redirects wait for network delivery.
+// Queue and batch access logs without making redirects wait for a collector or stdout.
 
 package telemetry
 
@@ -30,8 +30,6 @@ type packet struct {
 
 type Sender struct {
 	identity Identity
-	endpoint string
-	client   *http.Client
 	ledger   ledger
 
 	// Protect admission, shutdown and queue age only. No I/O under this lock.
@@ -50,32 +48,60 @@ type Sender struct {
 	failed    atomic.Uint64
 }
 
+func newSender(identity Identity) *Sender {
+	return &Sender{
+		identity: identity,
+		queue:    make(chan *packet, queueSize),
+		waiting:  make(map[*packet]struct{}),
+		done:     make(chan struct{}),
+	}
+}
+
+// NewStdout serializes newline-delimited JSON through one bounded worker.
+// A local write has no downstream acknowledgement or delivery ledger.
+func NewStdout(w io.Writer) *Sender {
+	s := newSender(Identity{})
+	s.start(1, 1, func(_ context.Context, body *bytes.Buffer) string {
+		n, err := w.Write(body.Bytes())
+		if n > 0 && (err != nil || n != body.Len()) {
+			return "unknown"
+		}
+		if n == 0 {
+			return "failed"
+		}
+		return "written"
+	})
+	return s
+}
+
 func NewSender(identity Identity, endpoint, ledgerPath string) (*Sender, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return nil, errors.New("invalid Vector endpoint")
 	}
-	s := &Sender{
-		identity: identity,
-		endpoint: endpoint,
-		queue:    make(chan *packet, queueSize),
-		waiting:  make(map[*packet]struct{}),
-		done:     make(chan struct{}),
-		client: &http.Client{
-			Timeout: 35 * time.Second,
-			// A redirect must never replay the POST to a different collector.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}
+	s := newSender(identity)
 	if err := s.ledger.open(ledgerPath); err != nil {
 		return nil, err
 	}
+	client := &http.Client{
+		Timeout: 35 * time.Second,
+		// A redirect must never replay the POST to a different collector.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	s.start(2, batchSize, func(ctx context.Context, body *bytes.Buffer) string {
+		return post(ctx, client, endpoint, body)
+	})
+	return s, nil
+}
+
+type sendBatch func(context.Context, *bytes.Buffer) string
+
+func (s *Sender) start(workers, limit int, send sendBatch) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	for range 2 {
-		s.workers.Go(func() { s.run(ctx) })
+	for range workers {
+		s.workers.Go(func() { s.run(ctx, limit, send) })
 	}
-	return s, nil
 }
 
 func (s *Sender) enqueue(e event) {
@@ -123,10 +149,10 @@ func (s *Sender) queueState() (int, time.Duration) {
 	return len(s.waiting), age
 }
 
-func (s *Sender) run(ctx context.Context) {
+func (s *Sender) run(ctx context.Context, limit int, send sendBatch) {
 	for first := range s.queue {
 		var body bytes.Buffer
-		ids := make([]string, 0, batchSize)
+		ids := make([]string, 0, limit)
 		appendPacket := func(p *packet) {
 			s.mu.Lock()
 			delete(s.waiting, p)
@@ -136,22 +162,24 @@ func (s *Sender) run(ctx context.Context) {
 			body.WriteByte('\n')
 		}
 		appendPacket(first)
-		timer := time.NewTimer(flushAfter)
-	collect:
-		for len(ids) < batchSize {
-			select {
-			case p, ok := <-s.queue:
-				if !ok {
+		if limit > 1 {
+			timer := time.NewTimer(flushAfter)
+		collect:
+			for len(ids) < limit {
+				select {
+				case p, ok := <-s.queue:
+					if !ok {
+						break collect
+					}
+					appendPacket(p)
+				case <-timer.C:
 					break collect
 				}
-				appendPacket(p)
-			case <-timer.C:
-				break collect
 			}
+			timer.Stop()
 		}
-		timer.Stop()
 		s.inFlight.Add(1)
-		outcome := s.post(ctx, &body)
+		outcome := send(ctx, &body)
 		if outcome == "unknown" {
 			s.unknown.Add(uint64(len(ids)))
 		} else if outcome == "failed" {
@@ -163,13 +191,13 @@ func (s *Sender) run(ctx context.Context) {
 }
 
 // Vector owns retries. The HTTP outcome alone cannot prove per-row visibility.
-func (s *Sender) post(ctx context.Context, body *bytes.Buffer) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, body)
+func post(ctx context.Context, client *http.Client, endpoint string, body *bytes.Buffer) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
 	if err != nil {
 		return "failed"
 	}
 	req.Header.Set("Content-Type", "application/x-ndjson")
-	res, err := s.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return "unknown"
 	}

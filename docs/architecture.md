@@ -73,3 +73,47 @@ The [live page](../internal/dashboard/live.js) refreshes every five seconds and 
 - Run `make up`, then `make traffic` for the complete workload. Read the [results](results.md) and [operator runbook](runbook.md) for measurements, failure tests and reproduction steps.
 
 The benchmark sends synthetic events directly to Vector. Its measurements describe the downstream ingestion path. The recovery tests exercise the application queue under a blocked sink. See [design decisions](decisions.md) for the trade-offs.
+
+## Shared image path
+
+The optional [Compose overlay](../zarf/compose/shared.yaml) adds one [Go edge proxy](../cmd/edge/) per project. It lets the platform reproduce an incident without giving the shortener a collector address, a test token or a customer identity. The bundled path described above stays available from a clean checkout.
+
+```mermaid
+flowchart LR
+  B[Browser] --> E[Project edge]
+  T[Private generator] --> E
+  E -->|Forward| A[Shared shortener image]
+  A --> P[(Project PostgreSQL)]
+  E -->|Access and heartbeat| D[Docker logging driver]
+  A -->|JSON stdout| D
+  D --> V[Vector]
+  V -->|Batched events| C[(ClickHouse)]
+  V -->|Probe| P
+  M[(VictoriaMetrics)] -->|Read probe results| V
+  M -->|Scrape both counters separately| E
+  E -->|Relay private metrics scrape| A
+  Q[Project API] --> C
+  Q --> M
+```
+
+### Read the two rows
+
+The **edge** counts the response sent to a customer. The **app** counts redirects handled by the shortener. One forwarded request appears in both rows. Compare them within one minute. Adding the rows would count forwarded traffic twice. Scheduled client counts are exact for the test. Counter increases across five-second scrape boundaries are estimates.
+
+| What happened | Edge event | App event | PostgreSQL probe |
+| --- | --- | --- | --- |
+| Redirect succeeded | 307 | 307 | Usually passes |
+| Private test rule intercepted the request | 503 `test_fault` | No request | Passes in this drill |
+| Alpha PostgreSQL stopped, Redis disabled | 503 `upstream_5xx` | 503 `db_lookup_failed` | Fails after observation and scrape |
+| Upstream connection failed | 502 `proxy_error` | May be absent | Independent |
+
+A passing probe means Vector could reach PostgreSQL with its probe account. The app can still fail on its own connection pool, permissions or query deadline. A missing app log alone cannot identify the failure. Inspect the edge reason, the linked app record, counter coverage and the database probe together. The edge generates a new `X-Edge-Event-ID` per attempt. It preserves the shortener's `X-Event-ID` when valid. Each event retains a shared request ID for correlation. The [verifier](../integration/demo_test.go) checks each source's IDs against physical ClickHouse rows, including extra copies.
+
+### Who owns the evidence?
+
+- The browser listener exposes only the form, assets, configuration, link creation and redirects. The private listener accepts authenticated test traffic and serves metrics. The app receives no test credentials. It gets only its own database password file.
+- VictoriaMetrics reads the edge and the app on two private paths. The edge relays the app scrape to a fixed upstream. This keeps VictoriaMetrics off both app networks. An edge outage can interrupt both scrapes. The Go API reports incomplete coverage and keeps independent evidence when available.
+- Docker assigns the stream tag. [Vector](../zarf/compose/vector/shared.yaml) derives project and service from the tag, replica from the container ID, and indexes completed redirect logs and edge heartbeats. It discards unrecognized records and excludes URL bodies and raw error strings. The host, Docker daemon and loopback log receiver are trusted. This local topology does not isolate hostile host users.
+- The heartbeat tests the edge output path only. A successful stdout write ends the producer's knowledge. Bounded asynchronous buffers can lose events, including during a collector restart. Fresh events after recovery establish resumed delivery. They cannot establish completeness of older records.
+
+See [the runbook](runbook.md#shared-image-preview) for setup and the isolated failure drill.

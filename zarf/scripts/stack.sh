@@ -34,19 +34,47 @@ case "$action" in
   test) unit; source zarf/scripts/common.sh test ;;
   recovery) source zarf/scripts/common.sh recovery ;;
   bench|delivery) source zarf/scripts/common.sh bench ;;
-  *)
-    source zarf/scripts/common.sh demo
+  test-shared)
+    export SHORTENER_IMAGE=${SHORTENER_IMAGE:-go-url-shortener:local}
+    source zarf/scripts/common.sh shared-test
     source zarf/scripts/local.sh
+    source zarf/scripts/shared.sh
+    ;;
+  *)
+    # Follow the running stack for subsequent commands. A plain up always uses the bundled image.
+    if [[ -z ${SHORTENER_IMAGE:-} && $action != up && $action != demo && -s .lab/shared/image ]]; then
+      if [[ -z $(docker ps -q --filter label=com.docker.compose.project=goobs-demo) &&
+            -n $(docker ps -aq --filter label=com.docker.compose.project=goobs-shared) ]]; then
+        SHORTENER_IMAGE=$(<.lab/shared/image)
+      fi
+    fi
+    if [[ -n ${SHORTENER_IMAGE:-} ]]; then
+      source zarf/scripts/common.sh shared
+    else
+      source zarf/scripts/common.sh demo
+    fi
+    source zarf/scripts/local.sh
+    if [[ $scope == shared ]]; then source zarf/scripts/shared.sh; fi
+    if [[ $action == up || $action == demo ]]; then
+      other=goobs-shared
+      if [[ $scope == shared ]]; then other=goobs-demo; fi
+      if [[ -n $(docker ps -q --filter "label=com.docker.compose.project=$other") ]]; then
+        echo "Stop $other with make down before switching modes. Its volumes will be kept." >&2
+        exit 1
+      fi
+    fi
     ;;
 esac
 
 case "$action" in
   up) start_local ;;
+  test-shared) source zarf/scripts/shared_test.sh ;;
   links) show_links ;;
   traffic) run_traffic ;;
   demo) start_local; run_traffic ;;
   test)
     # Only this isolated, disposable project is removed by the test target.
+    compose_options=(-f zarf/compose/standalone.yaml)
     source zarf/scripts/startup_test.sh
     trap 'stop_workload || echo "Workload stop failed during cleanup." >&2; dc down --volumes --remove-orphans' EXIT
     stop_workload
@@ -55,11 +83,17 @@ case "$action" in
     docker run --rm --network none --user 0:0 --tmpfs /work -w /work -i \
       -v "$PWD/zarf/scripts/vm-runtime.sh:/runtime.sh:ro" \
       "go-observability-engine:$COMPOSE_PROJECT_NAME" sh < zarf/scripts/vm_runtime_test.sh
+    # Observe the workload before any collector starts. Read only its stdout on replay.
+    dc up -d --build --wait --wait-timeout 120 standalone
+    standalone_id=$(dc ps -q standalone)
+    verify Standalone
+    dc stop standalone
     start_workload
     [[ -z "$(dc ps -aq vector clickhouse)" ]]
     verify ColdStart
     start_observability
     verify Ready
+    docker logs "$standalone_id" | verify StandaloneDelivery
     verify Retention
     verify Controls
     verify LoggingResumed
@@ -89,7 +123,10 @@ case "$action" in
     source zarf/scripts/recovery.sh
     ;;
   bench|delivery) source zarf/scripts/bench.sh ;;
-  smoke) verify Ready; verify Smoke ;;
+  smoke)
+    verify Ready
+    if [[ $scope == shared ]]; then verify SharedSmoke; else verify Smoke; fi
+    ;;
   credentials) credentials ;;
   ops) dc up -d grafana; echo "Grafana (admin) $GRAFANA_DASHBOARD_URL" ;;
   status)
@@ -98,8 +135,8 @@ case "$action" in
     ;;
   down) stop_workload; dc down ;;
   reset)
-    read -r -p "Delete only goobs-demo database volumes? Type goobs-demo to confirm: " answer
-    [[ "$answer" == goobs-demo ]] || exit 1
+    read -r -p "Delete only $COMPOSE_PROJECT_NAME database volumes? Type $COMPOSE_PROJECT_NAME to confirm: " answer
+    [[ "$answer" == "$COMPOSE_PROJECT_NAME" ]] || exit 1
     stop_workload
     dc down --volumes
     echo "Database volumes reset. Existing credentials and run reports were kept."

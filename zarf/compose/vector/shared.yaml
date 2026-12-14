@@ -1,0 +1,117 @@
+# Docker supplies the stream tag and container ID. Discard identity claims in the message.
+sources:
+  docker_logs:
+    type: fluent
+    address: 0.0.0.0:24224
+  pg_alpha:
+    type: postgresql_metrics
+    namespace: postgresql
+    endpoints: ["postgresql://probe:${ALPHA_PROBE}@postgres-alpha:5432/shortener?sslmode=disable"]
+    scrape_interval_secs: 5
+  pg_beta:
+    type: postgresql_metrics
+    namespace: postgresql
+    endpoints: ["postgresql://probe:${BETA_PROBE}@postgres-beta:5432/shortener?sslmode=disable"]
+    scrape_interval_secs: 5
+  diagnostics:
+    type: internal_metrics
+    scrape_interval_secs: 5
+transforms:
+  events:
+    type: remap
+    inputs: [docker_logs]
+    drop_on_error: true
+    drop_on_abort: true
+    source: |
+      if .source != "stdout" { abort }
+      tag = string!(.tag)
+      if !match(tag, r'^goobs\.(alpha|beta)\.(edge|app)$') { abort }
+      project = if starts_with(tag, "goobs.alpha.") { "alpha" } else { "beta" }
+      replica = string!(.container_id)
+      log = object!(parse_json!(string!(.log)))
+      link = ""
+      request = ""
+      run = ""
+      at = now()
+      service = "shortener"
+      kind = "access"
+      if ends_with(tag, ".app") {
+        if log.msg != "request_completed" || log.method != "GET" || log.route != "/r/{code}" { abort }
+        service = "shortener-app"
+        at = parse_timestamp!(string!(log.time), format: "%+")
+        request = string!(log.request_id)
+        parts = split(request, ".", limit: 2)
+        run = if length(parts) == 2 { string!(parts[0]) } else { "live" }
+      } else {
+        kind = string!(log.kind)
+        if kind != "heartbeat" && kind != "access" { abort }
+        at = parse_timestamp!(string!(log.ts), format: "%+")
+        request = string!(log.request_id)
+        run = string!(log.run_id)
+        candidate = string(log.app_event_id) ?? ""
+        if match(candidate, r'^[A-Z2-7]{26,64}$') { link = candidate }
+      }
+      id = string!(log.event_id)
+      assert!(match(id, r'^[a-zA-Z0-9_.-]{1,192}$'))
+      assert!(match(request, r'^[a-zA-Z0-9_.-]{0,64}$'))
+      assert!(match(run, r'^[a-zA-Z0-9-]{1,48}$'))
+      status = null
+      reason = ""
+      if kind == "access" {
+        status = int!(log.status)
+        assert!(status >= 300 && status <= 599)
+        reason = string!(log.reason)
+        assert!(match(reason, r'^[a-z0-9_]{1,48}$'))
+      }
+      . = {
+        "ts": format_timestamp!(at, format: "%Y-%m-%d %H:%M:%S%.3f", timezone: "UTC"),
+        "project_id": project, "service": service, "deployment_id": "blue", "replica_id": replica,
+        "event_id": id, "request_id": request, "run_id": run, "kind": kind,
+        "status": status, "reason": reason, "payload": link
+      }
+  probe_alpha:
+    type: remap
+    inputs: [pg_alpha]
+    source: |
+      if .name != "up" { abort }
+      del(.tags)
+  probe_beta:
+    type: remap
+    inputs: [pg_beta]
+    source: |
+      if .name != "up" { abort }
+      del(.tags)
+
+sinks:
+  logs:
+    type: clickhouse
+    inputs: [events]
+    endpoint: http://clickhouse:8123
+    database: lab
+    table: events
+    auth: {strategy: basic, user: writer, password: "${WRITER_PASSWORD}"}
+    buffer: {type: memory, max_events: 1000, when_full: block}
+    batch:
+      max_events: ${BATCH_EVENTS:-500}
+      max_bytes: 4194304
+      timeout_secs: ${BATCH_SECONDS:-1}
+    request:
+      timeout_secs: 15
+      retry_attempts: 1
+      retry_initial_backoff_secs: 1
+      retry_max_duration_secs: 1
+  export_probe_alpha:
+    type: prometheus_exporter
+    inputs: [probe_alpha]
+    address: 0.0.0.0:9598
+    suppress_timestamp: false
+  export_probe_beta:
+    type: prometheus_exporter
+    inputs: [probe_beta]
+    address: 0.0.0.0:9599
+    suppress_timestamp: false
+  export_diagnostics:
+    type: prometheus_exporter
+    inputs: [diagnostics]
+    address: 0.0.0.0:9600
+    suppress_timestamp: true

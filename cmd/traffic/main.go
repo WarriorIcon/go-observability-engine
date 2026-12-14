@@ -21,7 +21,7 @@ import (
 type settings struct {
 	id, dir, public, api, vector string
 	alpha, beta                  string
-	alice, ben                   string
+	alice, ben, demoToken        string
 	duration                     time.Duration
 	rps, betaRPS, fault, search  int
 	requests                     int
@@ -103,6 +103,12 @@ func run(args []string) error {
 	}
 	if mode == "bench" && (c.rps == 0 || c.rps%batchSize != 0 || c.duration%time.Second != 0) {
 		return errors.New("bench requires whole seconds and a positive multiple of 25 events/s")
+	}
+	if mode != "bench" && os.Getenv("SHARED_WORKLOAD") == "1" {
+		c.demoToken = os.Getenv("DEMO_TOKEN")
+		if strings.TrimSpace(c.demoToken) == "" {
+			return errors.New("shared workload requires DEMO_TOKEN")
+		}
 	}
 	if err := os.MkdirAll(c.dir, 0750); err != nil {
 		return err

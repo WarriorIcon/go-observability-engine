@@ -43,15 +43,19 @@ func run() error {
 		return err
 	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	shared := os.Getenv("SHARED_WORKLOAD") == "1"
 	logs := &clickhouse.Reader{
-		URL: env("CLICKHOUSE_URL", "http://clickhouse:8123"), User: env("CLICKHOUSE_USER", "reader"),
-		Password: os.Getenv("CLICKHOUSE_PASSWORD"), Client: client,
+		SharedWorkload: shared,
+		URL:            env("CLICKHOUSE_URL", "http://clickhouse:8123"),
+		User:           env("CLICKHOUSE_USER", "reader"),
+		Password:       os.Getenv("CLICKHOUSE_PASSWORD"),
+		Client:         client,
 	}
 	if logs.Password == "" {
 		return errors.New("CLICKHOUSE_PASSWORD is required")
 	}
-	vm := &victoriametrics.Reader{URL: env("VICTORIA_URL", "http://victoriametrics:8428"), Client: client}
-	api := httpapi.New(accounts, logs, incident.Service{Events: logs, Counters: vm}, vm)
+	vm := &victoriametrics.Reader{SharedWorkload: shared, URL: env("VICTORIA_URL", "http://victoriametrics:8428"), Client: client}
+	api := httpapi.New(accounts, logs, incident.Service{Events: logs, Counters: vm, SharedWorkload: shared}, vm)
 	ops := http.NewServeMux()
 	ops.HandleFunc("GET /metrics", api.Metrics)
 	public, private := listener(":8080", api.Handler()), listener(":9090", ops)

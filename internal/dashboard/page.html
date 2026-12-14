@@ -45,6 +45,11 @@ h3{font-size:15px;font-weight:600}
 .overview,.events,.evidence article{background:var(--surface);border:1px solid var(--line);border-radius:13px}
 .overview{display:grid;grid-template-columns:30% 1fr;padding:26px 30px;gap:32px;align-items:center}
 .primary{border-right:1px solid var(--line)}
+.app{display:grid;grid-template-columns:30% 1fr;column-gap:32px;grid-column:1/-1;border-top:1px solid var(--line);padding-top:18px;row-gap:12px}
+.app p{margin-top:6px;font-size:14px}
+.app .legend strong{font-size:20px}
+.app .row{gap:6px}
+.related{margin:0 22px 16px}
 .rate{font-weight:580;letter-spacing:-.055em;font-size:clamp(42px,6vw,66px);line-height:1.2;margin-bottom:6px}
 .legend{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .legend strong{display:block;font-size:24px;letter-spacing:-.025em;font-weight:550}
@@ -81,7 +86,7 @@ footer{font-size:13px;color:var(--muted);padding:18px 0 32px}
 @media(max-width:760px){
 nav{gap:12px;font-size:14px}
 #history{padding:16px}
-.overview,.evidence{grid-template-columns:1fr;gap:14px}
+.overview,.evidence,.app{grid-template-columns:1fr;gap:14px}
 .primary{border-right:0;border-bottom:1px solid var(--line);padding-bottom:15px}
 .overview{padding:20px}.hero{padding-top:25px}.evidence{gap:8px}
 .events summary{grid-template-columns:1fr auto auto;gap:5px 10px;padding:12px 16px}
@@ -111,11 +116,11 @@ input{width:100%}
 <a class="pill" href="/projects/{{.Project}}/incident?service=shortener">Back to live</a>
 {{end}}</nav>
 </div></header>
-<main data-project="{{.Project}}" data-mode="{{.Mode}}">
+<main data-project="{{.Project}}" data-mode="{{.Mode}}"{{if .MetricsSource}} data-source="{{.MetricsSource}}"{{end}}>
 <div id="reading">
 <div class="row hero">
-<div><p class="kicker">Project {{.Project}} &nbsp; / &nbsp; {{.Service}}</p><h1>{{headline .}}</h1></div>
-{{if not .HasEvidence}}<span class="badge bad">503 · Unavailable</span>{{else if .Partial}}<span class="badge warn">Partial evidence</span>{{else}}<span class="badge good">All sources current</span>{{end}}
+<div><p class="kicker">Project {{.Project}} &nbsp; / &nbsp; {{.Service}}{{if .ApplicationMetrics}} &nbsp; / &nbsp; Customer traffic{{end}}</p><h1>{{headline .}}</h1></div>
+{{if not .HasEvidence}}<span class="badge bad">503 · Unavailable</span>{{else if .Partial}}<span class="badge warn">Partial evidence</span>{{else}}<span class="badge good">{{if .ApplicationMetrics}}Displayed signals current{{else}}All sources current{{end}}</span>{{end}}
 </div>
 <details class="range">
 <summary>{{if eq .Mode "live"}}Live · last 60 s · 10 s delay{{else}}Historical{{end}} &nbsp; / &nbsp; {{date .Start}} · {{time .Start}} – {{time .End}} UTC &nbsp; ▾</summary>
@@ -127,16 +132,12 @@ input{width:100%}
 {{if eq .Mode "live"}}<p id="poll" role="status">Auto-refresh requires JavaScript.</p>{{end}}
 <section class="overview" aria-label="Response breakdown">
 <div class="primary">
-<p class="kicker">Sampled 5xx error rate</p>
+<p class="kicker">{{if .ApplicationMetrics}}Edge · 5xx error rate{{else}}Sampled 5xx error rate{{end}}</p>
 <div class="rate {{if highlight .Metrics.ServerErrors}}bad{{else if .Logs.Examples}}warn{{else if .Metrics.ErrorFraction}}good{{end}}">{{percent .Metrics.ErrorFraction}}</div>
 <p>{{if .Metrics.Total}}{{count .Metrics.Total}} redirect attempts{{else}}Count unknown{{end}}</p>
 </div>
 <div>
-<div class="legend">
-<div><span class="dot good">3xx redirects</span><strong>{{count .Metrics.Redirects}}</strong></div>
-<div><span class="dot warn">4xx client</span><strong>{{count .Metrics.ClientErrors}}</strong></div>
-<div><span class="dot bad">5xx server</span><strong>{{count .Metrics.ServerErrors}}</strong></div>
-</div>
+{{template "breakdown" .Metrics}}
 <div class="bar" aria-hidden="true"><span class="good" style="flex-grow:{{size .Metrics.Redirects}}"></span><span class="warn" style="flex-grow:{{size .Metrics.ClientErrors}}"></span><span class="bad" style="flex-grow:{{size .Metrics.ServerErrors}}"></span></div>
 <p>{{if not .Metrics.Total}}
 Without reliable counters, logs alone cannot establish the error fraction.
@@ -145,32 +146,47 @@ The counters recorded no attempts, so there is no sampled error rate.
 {{else if and .Logs.Examples (not (highlight .Metrics.ServerErrors))}}
 A logged error can fall between the last counter sample and the end of this minute.
 {{else}}
-Counts are estimates from five-second samples. Older requests leave the window as it moves.
+{{if .ApplicationMetrics}}The edge counts responses sent to customers. Both rows use five-second samples of the same minute.{{else}}Counts are estimates from five-second samples. Older requests leave the window as it moves.{{end}}
 {{end}}</p>
 </div>
+{{with .ApplicationMetrics}}
+<div class="app" role="group" aria-label="Application responses">
+<div>
+<div class="row"><h3>URL shortener</h3><b class="{{.State}}">{{.State}}</b></div>
+<p>{{if .Total}}{{count .Total}} attempts handled{{if .ErrorFraction}} · <span{{if highlight .ServerErrors}} class="bad"{{end}}>{{percent .ErrorFraction}} 5xx</span>{{end}}{{else}}Count unknown · {{human .Reason}}{{end}}</p>
+<small>Scrape · {{age $.End .LastScrape}}</small>
+</div>
+<div>
+{{template "breakdown" .}}
+<p>A request can appear in both rows. The edge returns injected 503s before they reach the app. <a href="/v1/projects/{{$.Project}}/logs?service=shortener-app&amp;start={{rfc $.Start}}&amp;end={{rfc $.End}}">App logs for this minute</a></p>
+</div>
+</div>
+{{end}}
 </section>
 </div>
 {{if eq .Mode "live"}}
 <section id="history" aria-labelledby="history-heading" hidden>
-<div class="row"><h2 id="history-heading">Minutes with 5xx errors</h2><small id="through">Last 24 hours · UTC</small></div>
+<div class="row"><h2 id="history-heading">Minutes with {{if .ApplicationMetrics}}edge {{end}}5xx errors</h2><small id="through">Last 24 hours · UTC</small></div>
 <p id="hint">Looking up completed minutes…</p>
 <div id="minutes"></div>
 </section>
 {{end}}
 <div id="details">
 <section aria-label="Evidence at the end of the minute" class="evidence">
-<article><div><h3>HTTP counters</h3><b class="{{.Metrics.State}}">{{.Metrics.State}}</b></div>
+<article><div><h3>{{if .ApplicationMetrics}}Edge{{else}}HTTP{{end}} counters</h3><b class="{{.Metrics.State}}">{{.Metrics.State}}</b></div>
 <p>Scrape · {{age .End .Metrics.LastScrape}}</p>{{with .Metrics.Reason}}<small>{{human .}}</small>{{end}}</article>
 <article><div><h3>PostgreSQL</h3><b class="{{.Database.State}}">{{.Database.State}}</b></div>
 <p>Probe · {{age .End .Database.ObservedAt}}</p>{{with .Database.Reason}}<small>{{human .}}</small>{{end}}</article>
-<article><div><h3>Log heartbeat</h3><b class="{{.Logs.State}}">{{.Logs.State}}</b></div>
-<p>Last signal · {{age .End .Logs.LastHeartbeat}}</p>{{with .Logs.Reason}}<small>{{human .}}</small>{{end}}</article>
+<article><div><h3>{{if .ApplicationMetrics}}Edge log{{else}}Log{{end}} heartbeat</h3><b class="{{.Logs.State}}">{{.Logs.State}}</b></div>
+<p>Last signal · {{age .End .Logs.LastHeartbeat}}</p>{{with .Logs.Reason}}<small>{{human .}}</small>{{end}}
+{{if .ApplicationMetrics}}<small>App logs have no heartbeat.</small>{{end}}</article>
 </section>
 <section class="events">
-<div class="row"><h2>5xx examples in this minute</h2><small>Up to ten · newest first</small></div>
+<div class="row"><h2>{{if .ApplicationMetrics}}Edge {{end}}5xx examples in this minute</h2><small>Up to ten · newest first</small></div>
 {{range .Logs.Examples}}
 <details><summary><code class="muted">{{time .TS}}</code><code class="bad">{{.Status}}</code>
-<code class="identifier">{{.RequestID}}</code><span class="reason">{{human .Reason}}</span><small class="location">{{.Deployment}} / {{.Replica}}</small></summary>
+<code class="identifier">{{.RequestID}}</code><span class="reason">{{if $.ApplicationMetrics}}{{edgeReason .Reason}}{{else}}{{human .Reason}}{{end}}</span><small class="location">{{.Deployment}} / {{if $.ApplicationMetrics}}{{replica .Replica}}{{else}}{{.Replica}}{{end}}</small></summary>
+{{if and $.ApplicationMetrics .AppEventID}}<p class="related"><a href="/v1/projects/{{$.Project}}/logs/{{.AppEventID}}?service=shortener-app&amp;end={{rfc $.End}}">Look up app event</a></p>{{end}}
 <pre>{{pretty .}}</pre></details>
 {{else}}
 <p class="empty">{{if .Logs.ExamplesReason}}Examples are unavailable ({{human .Logs.ExamplesReason}}).{{else if ne .Logs.State "current"}}No matching 5xx records found. Log delivery could not be confirmed.{{else}}No matching 5xx records in this minute.{{end}}</p>
@@ -181,3 +197,11 @@ Counts are estimates from five-second samples. Older requests leave the window a
 </main>
 </body>
 </html>
+
+{{define "breakdown"}}
+<div class="legend">
+<div><span class="dot good">3xx redirects</span><strong>{{count .Redirects}}</strong></div>
+<div><span class="dot warn">4xx client</span><strong>{{count .ClientErrors}}</strong></div>
+<div><span class="dot bad">5xx server</span><strong>{{count .ServerErrors}}</strong></div>
+</div>
+{{end}}

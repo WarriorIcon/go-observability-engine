@@ -66,7 +66,7 @@ func (s *statistics) evidence(r incident.Report) {
 	if r.Logs.Reason == "timeout" || r.Logs.ExamplesReason == "timeout" {
 		s.timeout("clickhouse")
 	}
-	if r.Metrics.Reason == "timeout" {
+	if r.Metrics.Reason == "timeout" || (r.ApplicationMetrics != nil && r.ApplicationMetrics.Reason == "timeout") {
 		s.timeout("victoriametrics")
 	}
 	if r.Partial && r.HasEvidence() {

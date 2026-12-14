@@ -17,6 +17,7 @@ type Event struct {
 	RunID      string    `json:"run_id"`
 	EventID    string    `json:"event_id"`
 	RequestID  string    `json:"request_id"`
+	AppEventID string    `json:"app_event_id,omitempty"`
 	Deployment string    `json:"deployment_id"`
 	Replica    string    `json:"replica_id"`
 	Kind       string    `json:"kind"`
@@ -35,7 +36,7 @@ type Query struct {
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,256}$`)
 
 func (q Query) Validate() error {
-	if !q.Scope.Valid() || (q.Service != "shortener" && q.Service != "bench") {
+	if !q.Scope.Valid() || (q.Service != "shortener" && q.Service != "shortener-app" && q.Service != "bench") {
 		return errors.New("invalid log scope")
 	}
 	if !q.End.After(q.Start) || q.End.Sub(q.Start) > 15*time.Minute {

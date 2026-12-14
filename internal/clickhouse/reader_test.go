@@ -94,3 +94,38 @@ func TestUnexpectedProjectFailsClosed(t *testing.T) {
 		t.Fatal("foreign event accepted")
 	}
 }
+
+func TestOnlySharedEdgeAccessReturnsValidatedAppIDs(t *testing.T) {
+	const id = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	for _, tc := range []struct {
+		service, kind, id        string
+		shared, selectID, wantID bool
+	}{
+		{"shortener", "access", id, true, true, true},
+		{"shortener", "access", "", true, true, false},
+		{"shortener", "access", "../opaque", true, true, false},
+		{"shortener", "heartbeat", id, true, true, false},
+		{"shortener", "access", id, false, false, false},
+		{"shortener-app", "access", id, true, false, false},
+		{"bench", "access", id, true, false, false},
+	} {
+		t.Run(tc.service+" "+tc.kind, func(t *testing.T) {
+			q := authorizedQuery(t)
+			q.Service = tc.service
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sql, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(sql), "payload") != tc.selectID || (tc.selectID && !strings.Contains(string(sql), "extract(payload, '")) {
+					t.Errorf("wrong projection %s", sql)
+				}
+				fmt.Fprintf(w, `{"kind":%q,"project_id":"alpha","service":%q,"unix_ms":%d,"app_event_id":%q}`,
+					tc.kind, tc.service, q.End.UnixMilli()-100, tc.id)
+			}))
+			defer srv.Close()
+			reader := Reader{URL: srv.URL, Client: srv.Client(), SharedWorkload: tc.shared}
+			rows, err := reader.Search(t.Context(), q)
+			if err != nil || len(rows) != 1 || (rows[0].AppEventID != "") != tc.wantID || (tc.wantID && rows[0].AppEventID != id) {
+				t.Fatalf("got %v, error %v", rows, err)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@
   if (!main) return;
 
   const project = main.dataset.project;
+  const source = main.dataset.source;
   const toggle = find('#pause');
   const history = find('#history');
   const list = find('#minutes');
@@ -18,7 +19,7 @@
   toggle.hidden = history.hidden = false;
 
   function inspecting() {
-    return find('details[open]') || find('#details summary:focus-visible');
+    return find('details[open]') || find('#details summary:focus-visible, #reading a:focus-visible');
   }
 
   function status() {
@@ -47,6 +48,11 @@
       if (report?.dataset.project !== project || !find('#reading', report) ||
           !find('#details', report) || !find('#pin', page) || !find('#json', page)) throw Error();
       if (paused || inspecting() || document.hidden) return;
+      // A switch between standalone and shared changes the history labels too.
+      if (report.dataset.source !== source) {
+        location.reload();
+        return;
+      }
       for (const id of ['#reading', '#details']) find(id).replaceWith(find(id, report));
       for (const id of ['#pin', '#json']) find(id).href = find(id, page).getAttribute('href');
       failed = false;
@@ -78,7 +84,7 @@
       const response = await request('/v1/projects/' + project + '/error-minutes');
       if (!response.ok) throw Error();
       const data = await response.json();
-      if (data.project_id !== project || !Array.isArray(data.minutes)) throw Error();
+      if (data.project_id !== project || data.metrics_source !== source || !Array.isArray(data.minutes)) throw Error();
       if (paused || document.hidden || list.contains(document.activeElement)) return;
       const links = data.minutes.map(replayLink);
       const through = new Date(data.through);
@@ -86,7 +92,8 @@
       list.replaceChildren(...links);
       hint.classList.remove('warn');
       hint.textContent = links.length ?
-        'Open a completed minute to investigate. A single incident can span several minutes.' :
+        (source === 'edge' ? 'Open a minute to compare customer responses with the requests the app handled.' :
+          'Open a completed minute to investigate. A single incident can span several minutes.') :
         'No 5xx errors found in the available samples. Missing minutes can hide failures.';
       nextHistory = Date.now() + 60000;
     } catch {

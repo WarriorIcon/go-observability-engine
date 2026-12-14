@@ -57,12 +57,16 @@ type ErrorMinute struct {
 
 type Report struct {
 	Window
-	Project  string   `json:"project_id"`
-	Service  string   `json:"service"`
-	Partial  bool     `json:"partial"`
-	Metrics  Metrics  `json:"metrics"`
-	Database Database `json:"database"`
-	Logs     Logs     `json:"logs"`
+	Project string `json:"project_id"`
+	Service string `json:"service"`
+	Partial bool   `json:"partial"`
+	// Metrics always counts client-visible responses. In shared mode a request
+	// can be observed at both hops. Never add the two totals together.
+	Metrics            Metrics  `json:"metrics"`
+	MetricsSource      string   `json:"metrics_source,omitempty"`
+	ApplicationMetrics *Metrics `json:"application_metrics,omitempty"`
+	Database           Database `json:"database"`
+	Logs               Logs     `json:"logs"`
 }
 
 type Metrics struct {
@@ -96,17 +100,24 @@ type Logs struct {
 // HasEvidence includes observed failures, a known zero count and historical
 // examples even if the latest heartbeat is stale.
 func (r Report) HasEvidence() bool {
-	return r.Metrics.Total != nil || r.Database.State == "passed" || r.Database.State == "failed" ||
+	return r.Metrics.Total != nil || (r.ApplicationMetrics != nil && r.ApplicationMetrics.Total != nil) ||
+		r.Database.State == "passed" || r.Database.State == "failed" ||
 		r.Logs.State == "current" || len(r.Logs.Examples) > 0
 }
 
-// Observations retain a fresh database sample even if the counter query fails.
-type Observations struct {
+// Counters describes one observation point and its own scrape coverage.
+type Counters struct {
 	LastScrape                            *time.Time
 	CountersReason                        string
 	Redirects, ClientErrors, ServerErrors int64
-	ExporterScrape, ProbeTime             *time.Time
-	ExporterOK, ProbeOK                   bool
+}
+
+// Observations retain each hop and the database probe independently.
+type Observations struct {
+	Counters
+	Application               Counters
+	ExporterScrape, ProbeTime *time.Time
+	ExporterOK, ProbeOK       bool
 }
 
 type LogReader interface {
@@ -119,15 +130,22 @@ type MetricsReader interface {
 }
 
 type Service struct {
-	Events   LogReader
-	Counters MetricsReader
+	Events         LogReader
+	Counters       MetricsReader
+	SharedWorkload bool
 }
 
 func (s Service) Investigate(ctx context.Context, scope access.Scope, window Window) Report {
 	result := Report{Window: window, Project: scope.Project(), Service: "shortener"}
+	if s.SharedWorkload {
+		result.MetricsSource = "edge"
+	}
 	if err := window.Validate(); err != nil {
 		result.Partial = true
 		result.Metrics = Metrics{State: "unavailable", Reason: "invalid_window"}
+		if s.SharedWorkload {
+			result.ApplicationMetrics = &Metrics{State: "unavailable", Reason: "invalid_window"}
+		}
 		result.Database = Database{State: "unknown", Reason: "invalid_window"}
 		result.Logs = Logs{State: "unavailable", Reason: "invalid_window", ExamplesReason: "invalid_window"}
 		return result
@@ -147,8 +165,13 @@ func (s Service) Investigate(ctx context.Context, scope access.Scope, window Win
 	logs.Wait()
 
 	result.Metrics, result.Database = classifyMetrics(window.End, samples, err)
+	if s.SharedWorkload {
+		app := classifyCounters(window.End, samples.Application, err)
+		result.ApplicationMetrics = &app
+	}
 	result.Logs = classifyLogs(window.End, rows, rowsErr, beat, beatErr)
 	result.Partial = result.Metrics.State != "current" || result.Database.State == "unknown" ||
+		(result.ApplicationMetrics != nil && result.ApplicationMetrics.State != "current") ||
 		result.Logs.State != "current" || result.Logs.Examples == nil
 	return result
 }
@@ -209,16 +232,23 @@ func classifyMetrics(end time.Time, o Observations, err error) (Metrics, Databas
 	default:
 		db.State = "failed"
 	}
+	return classifyCounters(end, o.Counters, nil), db
+}
+
+func classifyCounters(end time.Time, o Counters, err error) Metrics {
+	if err != nil {
+		return Metrics{State: "unavailable", Reason: readReason(err)}
+	}
 	m := Metrics{State: "unknown", LastScrape: o.LastScrape, Reason: o.CountersReason}
 	if m.Reason != "" {
 		if m.Reason == "timeout" || m.Reason == "read_failed" {
 			m.State = "unavailable"
 		}
-		return m, db
+		return m
 	}
 	if !fresh(end, o.LastScrape) {
 		m.Reason = "scrape_stale"
-		return m, db
+		return m
 	}
 	total := o.Redirects + o.ClientErrors + o.ServerErrors
 	m.State = "current"
@@ -227,5 +257,5 @@ func classifyMetrics(end time.Time, o Observations, err error) (Metrics, Databas
 		fraction := float64(o.ServerErrors) / float64(total)
 		m.ErrorFraction = &fraction
 	}
-	return m, db
+	return m
 }

@@ -10,9 +10,11 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WarriorIcon/go-observability-engine/internal/access"
@@ -20,8 +22,9 @@ import (
 )
 
 type Reader struct {
-	URL    string
-	Client *http.Client
+	URL            string
+	Client         *http.Client
+	SharedWorkload bool
 }
 
 const counter = "redirect_requests_total"
@@ -35,6 +38,10 @@ type point struct {
 }
 type samples map[series][]point
 
+func selector(project, service string) string {
+	return fmt.Sprintf(`project_id="%s",job="%s",service="%s"`, project, service, service)
+}
+
 func (r *Reader) Observe(ctx context.Context, scope access.Scope, w incident.Window) (incident.Observations, error) {
 	if !scope.Valid() {
 		return incident.Observations{}, access.ErrForbidden
@@ -44,40 +51,56 @@ func (r *Reader) Observe(ctx context.Context, scope access.Scope, w incident.Win
 	}
 	// A Scope contains a project from the static membership map, never raw query text.
 	project := scope.Project()
-	short := fmt.Sprintf(`project_id="%s",job="shortener",service="shortener"`, project)
-	db := fmt.Sprintf(`project_id="%s",job="postgres",service="postgres"`, project)
+	short := selector(project, "shortener")
+	db := selector(project, "postgres")
 	selectors := url.Values{
 		"match[]": {"{" + short + `,__name__=~"up|redirect_requests_total"}`, "{" + db + `,__name__=~"up|postgresql_up"}`},
 		"start":   {w.Start.Add(-incident.MaxAge).Format(time.RFC3339Nano)},
 		"end":     {w.End.Format(time.RFC3339Nano)},
 	}
+	if r.SharedWorkload {
+		selectors.Add("match[]", "{"+selector(project, "shortener-app")+`,__name__=~"up|redirect_requests_total"}`)
+	}
 	raw, err := r.export(ctx, selectors, project)
 	if err != nil {
 		return incident.Observations{}, err
 	}
-	result := raw.probe()
+	// One export verifies coverage for both hops. Query their increases
+	// independently so a timeout or gap at one hop preserves the other.
+	result := raw["postgres"].probe()
+	var reads sync.WaitGroup
+	if r.SharedWorkload {
+		reads.Go(func() {
+			result.Application = r.counters(ctx, w, project, "shortener-app", raw["shortener-app"])
+		})
+	}
+	result.Counters = r.counters(ctx, w, project, "shortener", raw["shortener"])
+	reads.Wait()
+	return result, nil
+}
+
+func (r *Reader) counters(ctx context.Context, w incident.Window, project, service string, raw samples) incident.Counters {
 	targets, stamp, reason := raw.coverage(w)
-	result.LastScrape = stamp
+	result := incident.Counters{LastScrape: stamp, CountersReason: reason}
 	if reason != "" {
-		result.CountersReason = reason
-		return result, nil
+		return result
 	}
 
 	// increase applies to each series separately. Do not sum raw counters across replicas.
 	// v1.128 rejects a zero HTTP offset. Its 1ms minimum is below our 10s live lag.
 	seconds := w.End.Sub(w.Start) / time.Second
-	params := url.Values{"query": {fmt.Sprintf("increase(%s{%s}[%ds])", counter, short, seconds)},
+	params := url.Values{"query": {fmt.Sprintf("increase(%s{%s}[%ds])", counter, selector(project, service), seconds)},
 		"time": {w.End.Format(time.RFC3339Nano)}, "step": {"5s"}, "latency_offset": {"1ms"}}
-	counts, err := r.increases(ctx, params, project, targets)
+	counts, err := r.increases(ctx, params, project, service, targets)
 	if err != nil {
 		result.CountersReason = "read_failed"
 		if errors.Is(err, context.DeadlineExceeded) {
 			result.CountersReason = "timeout"
 		}
-		return result, nil
+		return result
 	}
 	result.Redirects, result.ClientErrors, result.ServerErrors = counts["3xx"], counts["4xx"], counts["5xx"]
-	return result, nil
+	return result
 }
 
 func (r *Reader) get(ctx context.Context, path string, params url.Values) (io.ReadCloser, error) {
@@ -105,7 +128,7 @@ type labels struct {
 	Class    string `json:"status_class"`
 }
 
-func (r *Reader) export(ctx context.Context, params url.Values, project string) (samples, error) {
+func (r *Reader) export(ctx context.Context, params url.Values, project string) (map[string]samples, error) {
 	body, err := r.get(ctx, "/api/v1/export", params)
 	if err != nil {
 		return nil, err
@@ -113,7 +136,11 @@ func (r *Reader) export(ctx context.Context, params url.Values, project string) 
 	defer body.Close()
 	limit := &io.LimitedReader{R: body, N: 1 << 20}
 	decoder := json.NewDecoder(limit)
-	data := samples{}
+	// Instance labels can coincide across services.
+	data := map[string]samples{"shortener": {}, "postgres": {}}
+	if r.SharedWorkload {
+		data["shortener-app"] = samples{}
+	}
 	for {
 		var line struct {
 			Metric     labels     `json:"metric"`
@@ -126,17 +153,17 @@ func (r *Reader) export(ctx context.Context, params url.Values, project string) 
 			return nil, err
 		}
 		l := line.Metric
-		if l.Project != project || l.Job != l.Service || len(line.Values) != len(line.Timestamps) {
+		if l.Project != project || l.Job != l.Service || data[l.Job] == nil || len(line.Values) != len(line.Timestamps) {
 			return nil, errors.New("invalid metrics export")
 		}
 		key := series{l.Instance, l.Name}
 		switch {
-		case l.Job == "shortener" && l.Name == counter:
-			key.name = l.Class
-		case l.Job == "shortener" && l.Name == "up":
 		case l.Job == "postgres" && (l.Name == "up" || l.Name == "postgresql_up"):
 			// The scrape configuration uses one database exporter per project.
-			key = series{"", "db_" + l.Name}
+			key.instance = ""
+		case l.Job != "postgres" && l.Name == counter && slices.Contains(classes[:], l.Class):
+			key.name = l.Class
+		case l.Job != "postgres" && l.Name == "up":
 		default:
 			return nil, errors.New("unexpected metric")
 		}
@@ -144,26 +171,28 @@ func (r *Reader) export(ctx context.Context, params url.Values, project string) 
 			if n == nil {
 				continue
 			}
-			data[key] = append(data[key], point{time.UnixMilli(line.Timestamps[i]).UTC(), *n})
+			data[l.Job][key] = append(data[l.Job][key], point{time.UnixMilli(line.Timestamps[i]).UTC(), *n})
 		}
 	}
 	if limit.N == 0 {
 		return nil, errors.New("metrics export too large")
 	}
-	for _, points := range data {
-		// The export endpoint may split a series over multiple rows.
-		sort.SliceStable(points, func(i, j int) bool { return points[i].at.Before(points[j].at) })
+	for _, job := range data {
+		for _, points := range job {
+			// The export endpoint may split a series over multiple rows.
+			sort.SliceStable(points, func(i, j int) bool { return points[i].at.Before(points[j].at) })
+		}
 	}
 	return data, nil
 }
 
 func (s samples) probe() incident.Observations {
 	var o incident.Observations
-	if p := s[series{"", "db_up"}]; len(p) > 0 {
+	if p := s[series{"", "up"}]; len(p) > 0 {
 		latest := p[len(p)-1]
 		o.ExporterScrape, o.ExporterOK = &latest.at, latest.value == 1
 	}
-	if p := s[series{"", "db_postgresql_up"}]; len(p) > 0 {
+	if p := s[series{"", "postgresql_up"}]; len(p) > 0 {
 		latest := p[len(p)-1]
 		if latest.value == 0 || latest.value == 1 {
 			o.ProbeTime, o.ProbeOK = &latest.at, latest.value == 1
@@ -176,9 +205,7 @@ func (s samples) probe() incident.Observations {
 func (s samples) coverage(w incident.Window) (map[string]bool, *time.Time, string) {
 	targets := map[string]bool{}
 	for k := range s {
-		if !strings.HasPrefix(k.name, "db_") {
-			targets[k.instance] = true
-		}
+		targets[k.instance] = true
 	}
 	if len(targets) == 0 {
 		return nil, nil, "missing_series"
@@ -232,15 +259,16 @@ func checkSeries(points []point, w incident.Window) string {
 	return ""
 }
 
-func (r *Reader) increases(ctx context.Context, params url.Values, project string, targets map[string]bool) (map[string]int64, error) {
+func (r *Reader) increases(ctx context.Context, params url.Values, project, service string, targets map[string]bool) (map[string]int64, error) {
 	body, err := r.get(ctx, "/api/v1/query", params)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
 	var reply struct {
-		Status string `json:"status"`
-		Data   struct {
+		Status  string `json:"status"`
+		Partial bool   `json:"isPartial"`
+		Data    struct {
 			Result []struct {
 				Metric labels            `json:"metric"`
 				Value  []json.RawMessage `json:"value"`
@@ -251,7 +279,7 @@ func (r *Reader) increases(ctx context.Context, params url.Values, project strin
 		return nil, err
 	}
 	invalid := errors.New("incomplete counter result")
-	if reply.Status != "success" {
+	if reply.Status != "success" || reply.Partial {
 		return nil, invalid
 	}
 	counts := map[string]int64{"3xx": 0, "4xx": 0, "5xx": 0}
@@ -260,7 +288,7 @@ func (r *Reader) increases(ctx context.Context, params url.Values, project strin
 		l := item.Metric
 		key := series{l.Instance, l.Class}
 		_, known := counts[l.Class]
-		if l.Project != project || l.Job != "shortener" || l.Service != "shortener" ||
+		if l.Project != project || l.Job != service || l.Service != service ||
 			!targets[l.Instance] || !known || seen[key] || len(item.Value) != 2 {
 			return nil, invalid
 		}

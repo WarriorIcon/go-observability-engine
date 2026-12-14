@@ -1,0 +1,179 @@
+# Opt-in pre-release stack. Docker, not the customer app, forwards both output streams.
+# Keep the customer containers off the collector and control network.
+x-runtime: &runtime
+  image: ${SHORTENER_IMAGE:?select a tested shortener image}
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-app: &app
+  <<: *runtime
+  stop_grace_period: 25s
+  healthcheck:
+    test: ["CMD", "/shortener", "healthcheck"]
+    interval: 2s
+    timeout: 4s
+    retries: 30
+
+x-db: &db
+  DATABASE_NAME: shortener
+  DATABASE_USER: app
+  DATABASE_SSLMODE: disable
+  DATABASE_PASSWORD_FILE: /run/secrets/app_password
+
+# The driver runs in the Docker daemon. Its loopback belongs to the host.
+x-forward: &forward
+  fluentd-address: "127.0.0.1:${FORWARD_PORT}"
+  fluentd-async: "true"
+  fluentd-retry-wait: "1s"
+  fluentd-write-timeout: "2s"
+  fluentd-buffer-limit: "4096"
+  mode: non-blocking
+  max-buffer-size: "4m"
+
+services:
+
+  postgres-alpha:
+    networks: [default, alpha]
+    environment: !override
+      POSTGRES_DB: shortener
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_alpha
+      PROBE_PASSWORD: ${ALPHA_PROBE}
+    secrets: [admin_alpha]
+    volumes: !override
+      - pg-alpha:/var/lib/postgresql/data
+      - ./postgres/probe.sh:/docker-entrypoint-initdb.d/10-probe.sh:ro
+
+  migrate-alpha:
+    <<: *runtime
+    profiles: [tools]
+    command: ["/migrate"]
+    networks: [alpha]
+    environment:
+      <<: *db
+      DATABASE_HOST: postgres-alpha
+      DATABASE_ADMIN_PASSWORD_FILE: /run/secrets/admin_alpha
+    secrets:
+      - admin_alpha
+      - {source: app_alpha, target: app_password}
+
+  app-alpha:
+    <<: *app
+    networks: [alpha]
+    depends_on:
+      postgres-alpha: {condition: service_healthy}
+    environment:
+      <<: *db
+      DATABASE_HOST: postgres-alpha
+      CACHE_ENABLED: "false"
+      ALLOW_ANY_HTTP_DESTINATION: "true"
+    secrets:
+      - {source: app_alpha, target: app_password}
+    logging:
+      driver: fluentd
+      options: {<<: *forward, tag: goobs.alpha.app}
+
+  url-shortener-alpha:
+    command: [edge]
+    networks: [default, alpha]
+    depends_on:
+      app-alpha: {condition: service_healthy}
+    volumes: !reset []
+    environment: !override
+      PROJECT_ID: alpha
+      UPSTREAM_URL: http://app-alpha:8080
+      DEMO_TOKEN: ${DEMO_TOKEN}
+    logging:
+      driver: fluentd
+      options: {<<: *forward, tag: goobs.alpha.edge}
+
+  postgres-beta:
+    networks: [default, beta]
+    environment: !override
+      POSTGRES_DB: shortener
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_beta
+      PROBE_PASSWORD: ${BETA_PROBE}
+    secrets: [admin_beta]
+    volumes: !override
+      - pg-beta:/var/lib/postgresql/data
+      - ./postgres/probe.sh:/docker-entrypoint-initdb.d/10-probe.sh:ro
+
+  migrate-beta:
+    <<: *runtime
+    profiles: [tools]
+    command: ["/migrate"]
+    networks: [beta]
+    environment:
+      <<: *db
+      DATABASE_HOST: postgres-beta
+      DATABASE_ADMIN_PASSWORD_FILE: /run/secrets/admin_beta
+    secrets:
+      - admin_beta
+      - {source: app_beta, target: app_password}
+
+  app-beta:
+    <<: *app
+    networks: [beta]
+    depends_on:
+      postgres-beta: {condition: service_healthy}
+    environment:
+      <<: *db
+      DATABASE_HOST: postgres-beta
+      CACHE_ENABLED: "false"
+      ALLOW_ANY_HTTP_DESTINATION: "true"
+    secrets:
+      - {source: app_beta, target: app_password}
+    logging:
+      driver: fluentd
+      options: {<<: *forward, tag: goobs.beta.app}
+
+  url-shortener-beta:
+    command: [edge]
+    networks: [default, beta]
+    depends_on:
+      app-beta: {condition: service_healthy}
+    volumes: !reset []
+    environment: !override
+      PROJECT_ID: beta
+      UPSTREAM_URL: http://app-beta:8080
+      DEMO_TOKEN: ${DEMO_TOKEN}
+    logging:
+      driver: fluentd
+      options: {<<: *forward, tag: goobs.beta.edge}
+
+  vector:
+    ports: ["127.0.0.1:${FORWARD_PORT}:24224"]
+    volumes:
+      - ./vector/shared.yaml:/etc/vector/vector.yaml:ro
+    environment:
+      BATCH_EVENTS: "500"
+      BATCH_SECONDS: "1"
+
+  victoriametrics:
+    volumes:
+      - ./victoria/shared.yml:/etc/vm/scrape.yml:ro
+
+  logapi:
+    environment:
+      SHARED_WORKLOAD: "1"
+
+  check:
+    environment:
+      SHARED_WORKLOAD: "1"
+      DEMO_TOKEN: ${DEMO_TOKEN}
+
+  traffic:
+    environment:
+      SHARED_WORKLOAD: "1"
+      DEMO_TOKEN: ${DEMO_TOKEN}
+
+networks:
+  alpha: {internal: true}
+  beta: {internal: true}
+
+secrets:
+  admin_alpha: {file: "../../${LAB_DIR}/secrets/ALPHA_ADMIN"}
+  admin_beta: {file: "../../${LAB_DIR}/secrets/BETA_ADMIN"}
+  app_alpha: {file: "../../${LAB_DIR}/secrets/ALPHA_APP"}
+  app_beta: {file: "../../${LAB_DIR}/secrets/BETA_APP"}

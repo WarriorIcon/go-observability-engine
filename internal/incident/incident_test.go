@@ -48,6 +48,8 @@ func TestHasEvidence(t *testing.T) {
 		want   bool
 	}{
 		{"missing count", Report{Metrics: Metrics{Total: nil}}, false},
+		{"application only", Report{ApplicationMetrics: &Metrics{Total: &zero}}, true},
+		{"application unknown", Report{ApplicationMetrics: &Metrics{State: "unknown"}}, false},
 		{"zero requests", Report{Metrics: Metrics{Total: &zero}}, true},
 		{"probe passed", Report{Database: Database{State: "passed"}}, true},
 		{"probe failed", Report{Database: Database{State: "failed"}}, true},
@@ -67,7 +69,7 @@ func TestHasEvidence(t *testing.T) {
 func TestProbeIsIndependentOfCounters(t *testing.T) {
 	end := time.Date(2026, 12, 12, 14, 29, 0, 0, time.UTC)
 	fresh, stale := end.Add(-MaxAge), end.Add(-MaxAge-time.Millisecond)
-	o := Observations{LastScrape: &fresh, ExporterScrape: &fresh, ProbeTime: &fresh, ExporterOK: true}
+	o := Observations{Counters: Counters{LastScrape: &fresh}, ExporterScrape: &fresh, ProbeTime: &fresh, ExporterOK: true}
 	m, db := classifyMetrics(end, o, nil)
 	if db.State != "failed" || m.State != "current" || m.ErrorFraction != nil || *m.Total != 0 {
 		t.Fatal(m, db)
@@ -118,7 +120,7 @@ func (f synchronizedReaders) Observe(ctx context.Context, _ access.Scope, w Wind
 			return Observations{}, ctx.Err()
 		}
 	}
-	return Observations{LastScrape: &w.End, Redirects: 2, ServerErrors: 1}, nil
+	return Observations{Counters: Counters{LastScrape: &w.End, Redirects: 2, ServerErrors: 1}}, nil
 }
 
 func TestReadersRunConcurrentlyAndFailIndependently(t *testing.T) {

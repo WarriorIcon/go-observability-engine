@@ -14,7 +14,9 @@ A [managed VM group](https://docs.cloud.google.com/compute/docs/instance-groups)
 
 ## What changes between Compose and Google Cloud?
 
-Today the Go senders live inside the two apps. They post to one Vector container, which batches inserts directly into ClickHouse. Both queues use memory. There is no durable broker or separate consumer fleet. VictoriaMetrics scrapes the apps and Vector's database probes. The Go API **reads** both stores when a customer asks a question.
+In the bundled demo the Go senders live inside the two apps. They post to one Vector container, which batches inserts directly into ClickHouse. Both queues use memory. There is no durable broker or separate consumer fleet. VictoriaMetrics scrapes the apps and Vector's database probes. The Go API **reads** both stores when a customer asks a question.
+
+The [shared-image preview](architecture.md#shared-image-path) moves collection to the Docker host and records edge responses separately. It still uses in-memory buffers. A collector restart can leave gaps even when redirects succeed.
 
 ```mermaid
 flowchart TD
