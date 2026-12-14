@@ -1,25 +1,23 @@
 # Go Observability Engine
 
-A Go observability engine for investigating HTTP failures on a hosting platform. Each customer can see how many requests failed, inspect individual error logs and check whether PostgreSQL was reachable during the same minute. The API restricts each customer to their own project and marks missing evidence when a data source is unavailable.
+This Go observability engine helps platform-as-a-service (PaaS) customers investigate HTTP failures. Replay an incident to compare error rates, request logs and PostgreSQL health checks from the same minute.
 
-[Run locally](#start-locally) · [Architecture](docs/architecture.md) · [Measured results](docs/results.md) · [Runbook](docs/runbook.md) · [Design decisions](docs/decisions.md) · [Contributing](CONTRIBUTING.md)
-
-## Try the incident
-
-From the repository root on Linux or WSL 2, run these commands with **Docker Compose, Bash and Make**.
+[Setup](#start-locally) · [Architecture](docs/architecture.md) · [Results](docs/results.md) · [Roadmap](#roadmap)
 
 ```bash
-make up        # Start all nine containers and print the browser links and logins
-make traffic   # Generate an incident, verify delivery and print replay links
+make up       # Start services
+make traffic  # Simulate 503s
 ```
-
-Alpha and Beta simulate two customers of a hosting platform. Each runs a Go URL shortener backed by its own PostgreSQL database. Open [Alpha's dashboard](http://127.0.0.1:18080/projects/alpha/incident?service=shortener) as `alice`. During the fault minute, **120 of 600 Alpha redirects fail** before the database lookup. PostgreSQL remains reachable and Beta keeps serving redirects.
-
-Allow about four minutes for the first verified run after startup. [All local URLs and logins](#start-locally) · [What to look for](#reproduce-an-incident)
 
 ![Alpha incident showing an 18.5% sampled error rate, previous error minutes, a passing PostgreSQL probe and individual 503 logs](docs/incident.png)
 
-**Why does the dashboard show 111 errors when the client saw 120?** Counters are sampled every five seconds, so the samples can cross the edges of the selected minute. In this run, the verifier matched all 3,000 redirect IDs to stored logs. [See the measurement method](docs/results.md#why-two-correct-answers-can-differ).
+## Try the incident
+
+Alpha and Beta simulate two PaaS customers. Each runs a stateless Go URL shortener with its own PostgreSQL database. From the repository root on Linux or WSL 2, run `make up` with Docker Compose, Bash and Make. It starts all nine containers and prints the [browser links and logins](#start-locally).
+
+Open [Alpha's dashboard](http://127.0.0.1:18080/projects/alpha/incident?service=shortener) as `alice`, then run `make traffic`. During the fault minute, **120 of 600 Alpha redirects fail** before the database lookup. PostgreSQL remains reachable and Beta keeps serving redirects. Allow about four minutes for the first verified run. [What to look for](#reproduce-an-incident)
+
+**Why does the screenshot show 111 errors when the client saw 120?** VictoriaMetrics samples counters every five seconds. Those samples can cross the edges of the selected minute. In this run, the verifier matched all 3,000 redirect IDs to stored logs. [See the measurement method](docs/results.md#why-two-correct-answers-can-differ).
 
 ## How the data flows
 
@@ -50,7 +48,7 @@ Follow a single failed redirect through the bundled demo.
 
 The [Go verifier](integration/demo_test.go) matches the client's expected event IDs against physical ClickHouse rows by project and run. It reports missing IDs and duplicate copies independently. `make delivery` also checks the [sender's records](integration/delivery_bench_test.go) for queue rejections.
 
-In [paired local trials](docs/results.md#redirect-delivery-under-load) at 100 Alpha redirects/s, the app rejected nearly 60% of its logs while redirect latency stayed below 1 ms at p95. Reducing Vector's batch timeout from 500 ms to 100 ms let the sender deliver all 6,000 Alpha records in both repeats. The trade-off was about 3.2 times as many ClickHouse inserts.
+**[Log delivery benchmark](docs/results.md#redirect-delivery-under-load)** — At 100 redirects/s, Alpha delivered about 40% of its logs with Vector's 500 ms batch timeout. Reducing the timeout to 100 ms delivered **all 6,000 records in each of two trials**. Redirect latency stayed below 1 ms at p95, while ClickHouse handled 3.2 times as many inserts.
 
 ## Start locally
 
@@ -100,12 +98,20 @@ make traffic RPS=100 FAULT_EVERY=0       # 60 seconds without injected errors
 
 Custom runs start immediately and alternate Alpha and Beta, starting with Alpha. Every fifth Alpha attempt fails throughout the run unless you set `FAULT_EVERY`. The terminal summarizes the responses. A new dashboard may still be warming up. Use plain `make traffic` for the verified incident and replay links, or `make delivery` for [isolated log delivery tests](docs/results.md#redirect-delivery-under-load).
 
-## Observe a separate application image
+## Roadmap
 
-The default demo above works from this checkout alone. An optional [shared-image preview](docs/runbook.md#shared-image-preview) puts a Go proxy in front of each shortener. It compares responses at the edge with requests that reached the app. Docker forwards the logs to Vector, so the app needs no monitoring credentials or test code.
+- **Next** — Publish the shared shortener to GitHub Container Registry and pin its image by digest so a fresh checkout can run it with `make up`.
+- **Reliability** — Test durable buffering and replay against the [log gaps observed during collector restarts](docs/results.md#interrupting-the-collector).
+- **Alerting** — Notify customers when error rates stay elevated, even if nobody has the dashboard open.
+
+### Observe a separate application image
+
+The optional [shared-image preview](docs/runbook.md#shared-image-preview) puts a Go proxy in front of each shortener. It compares responses at the edge with requests that reached the app. Docker forwards the logs to Vector, so the app needs no monitoring credentials or test code.
 
 The preview currently needs a separately built `go-url-shortener:local` image. With that image available, run `make test-shared` to verify the incident, interrupt PostgreSQL and restart Vector under traffic. [See the two request paths](docs/architecture.md#shared-image-path) and [the measured results](docs/results.md#shared-shortener-on-docker-desktop).
 
-## Google Cloud proposal
+### Google Cloud proposal
 
 The [Terraform module](zarf/gcp/) defines a single-VM replacement test. The [regional deployment plan](docs/google-cloud.md) starts with the stateless API on Cloud Run and covers Cloud SQL, buffered log delivery, per-instance metrics and rollback criteria. Cloud failover and capacity remain untested.
+
+[Operator runbook](docs/runbook.md) · [Design decisions](docs/decisions.md) · [Contributing](CONTRIBUTING.md)
